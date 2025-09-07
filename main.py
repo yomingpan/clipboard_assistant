@@ -1,0 +1,66 @@
+from __future__ import annotations
+import sys
+import threading
+import yaml
+
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, Signal
+
+from clipboard import ClipboardManager
+from api import OpenAIClient
+from ui import AssistantDialog
+
+class HotkeyBridge(QObject):
+    triggered = Signal()
+
+class AppController(QObject):
+    def __init__(self, config: dict) -> None:
+        super().__init__()
+        self.config = config
+        self.clipboard = ClipboardManager()
+        self.api_client = OpenAIClient(config.get("openai_api", {}))
+        self.prompts = config.get("prompt_templates", {})
+        self.dialog = None
+
+    def show_dialog(self):
+        # fetch clipboard text and pretty print JSON if looks like JSON
+        text = self.clipboard.get_text()
+        if self.clipboard.looks_like_json(text):
+            text = self.clipboard.pretty_json(text)
+
+        dlg = AssistantDialog(
+            original_text=text,
+            prompts=self.prompts,
+            api_client=self.api_client,
+            clipboard_mgr=self.clipboard,
+        )
+        self.dialog = dlg
+        dlg.exec()
+
+def start_hotkey_listener(bridge: HotkeyBridge, hotkey: str):
+    """Run keyboard hotkey listener in a background thread."""
+    import keyboard
+    keyboard.add_hotkey(hotkey, lambda: bridge.triggered.emit())
+    # Keep this thread alive
+    keyboard.wait()
+
+def main():
+    # load config
+    with open("config.yaml", "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    app = QApplication(sys.argv)
+
+    controller = AppController(config)
+    bridge = HotkeyBridge()
+    bridge.triggered.connect(controller.show_dialog)
+
+    # start keyboard listener in a daemon thread
+    t = threading.Thread(target=start_hotkey_listener, args=(bridge, config.get("hotkey", "ctrl+shift+v")), daemon=True)
+    t.start()
+
+    # Enter Qt loop
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()
