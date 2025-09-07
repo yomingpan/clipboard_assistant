@@ -22,7 +22,6 @@ class AssistantDialog(QDialog):
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Clipboard Assistant (熱鍵：{hotkey})")
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.setWindowIcon(QIcon("C:/Users/88698/Downloads/clipboard_assistant/icon.png"))
 
         self.prompts = prompts
@@ -31,17 +30,16 @@ class AssistantDialog(QDialog):
         self.original_text = original_text
         self.hotkey = hotkey
 
-
-
-        self.api_client = api_client
-        self.clipboard_mgr = clipboard_mgr
-        self.original_text = original_text
-        self.hotkey = hotkey
+        # 新增：視窗最上層選項預設為True
+        self.stay_on_top = True
 
         self._build_ui()
 
         # 啟動時自動隱藏主視窗，只顯示系統托盤
         self.hide()
+
+        # 安裝事件過濾器，讓快捷鍵功能生效
+        self.installEventFilter(self)
 
         # --- 新增：系統托盤（只建立一次）---
         if not hasattr(self, '_tray_icon_created'):
@@ -117,6 +115,12 @@ class AssistantDialog(QDialog):
         self.auto_copy_chk.setChecked(True)
         layout.addWidget(self.auto_copy_chk)
 
+        # --- 新增：保持最上層選項 ---
+        self.stay_on_top_chk = QCheckBox("視窗保持在最上層 (離開畫面時)", self)
+        self.stay_on_top_chk.setChecked(True)
+        self.stay_on_top_chk.stateChanged.connect(self._on_stay_on_top_changed)
+        layout.addWidget(self.stay_on_top_chk)
+
         # --- 新增：狀態列 ---
         self.status_label = QLabel("provider/model · 用時 0.0s · tokens ~0（dummy）", self)
         self.status_label.setStyleSheet("color: #888; font-size: 11px; margin-bottom: 2px;")
@@ -174,6 +178,11 @@ class AssistantDialog(QDialog):
         self.btn_paste.clicked.connect(self.on_paste)
         self.btn_minimize.clicked.connect(self.minimize_to_tray)
         self.btn_close.clicked.connect(self.accept)
+
+    def _on_stay_on_top_changed(self, state):
+        self.stay_on_top = bool(state)
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, self.stay_on_top)
+        self.show()  # 重新套用 flag 需呼叫 show
     def minimize_to_tray(self):
         self.hide()
         if hasattr(self, 'tray_icon'):
@@ -231,11 +240,18 @@ class AssistantDialog(QDialog):
                 else:
                     self.input_view.setFocus()
                 return True
+        # 離開畫面時根據選項設定最上層
+        if event.type() == QEvent.Leave:
+            if self.isVisible():
+                self.setWindowFlag(Qt.WindowStaysOnTopHint, self.stay_on_top)
+                self.show()
         return super().eventFilter(obj, event)
 
     def show_and_raise(self):
         # 每次顯示視窗時自動刷新剪貼簿內容
         self.refresh_clipboard_content()
+        # 依照選項設定最上層 flag
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, self.stay_on_top)
         self.show()
         self.raise_()
         self.activateWindow()
