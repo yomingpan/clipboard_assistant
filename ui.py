@@ -11,8 +11,6 @@ from PySide6.QtGui import QFont, QMovie, QIcon, QAction
 from PySide6.QtWidgets import QApplication
 
 class AssistantDialog(QDialog):
-    """Popup dialog to choose prompt and generate result from clipboard text."""
-
     def __init__(self,
                  original_text: str,
                  prompts: Dict[str, str],
@@ -122,7 +120,10 @@ class AssistantDialog(QDialog):
         layout.addWidget(self.stay_on_top_chk)
 
         # --- 新增：狀態列 ---
-        self.status_label = QLabel("provider/model · 用時 0.0s · tokens ~0（dummy）", self)
+        # status row: initialize from api_client if available
+        prov = getattr(self.api_client, 'provider', 'local') or 'local'
+        model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
+        self.status_label = QLabel(f"{prov}/{model} · 用時 0.00s · tokens ~0", self)
         self.status_label.setStyleSheet("color: #888; font-size: 11px; margin-bottom: 2px;")
         layout.addWidget(self.status_label)
 
@@ -328,18 +329,18 @@ class AssistantDialog(QDialog):
 
         t0 = time.time()
         try:
-            # 模擬用時
+            # call API client
             result = self.api_client.generate(prompt)
             elapsed = time.time() - t0
-            tokens = len(prompt) // 4 + len(result) // 4  # dummy
-            provider = 'local'  # 可改為真實 provider/model
-            model = 'dummy-model'
+            tokens = len(prompt) // 4 + len(result) // 4  # dummy token estimate
+            provider = getattr(self.api_client, 'provider', 'local') or 'local'
+            model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
         except Exception as e:
             result = f"[錯誤] 取得回應失敗：{e}"
             elapsed = 0.0
             tokens = 0
-            provider = 'local'
-            model = 'dummy-model'
+            provider = getattr(self.api_client, 'provider', 'local') or 'local'
+            model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
 
         self.output_view.setPlainText(result)
 
