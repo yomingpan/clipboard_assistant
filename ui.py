@@ -1,11 +1,12 @@
 from __future__ import annotations
 from typing import Dict, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QLineEdit,
-    QPushButton, QButtonGroup, QRadioButton, QWidget, QMessageBox
+    QPushButton, QButtonGroup, QRadioButton, QWidget, QMessageBox, QCheckBox
 )
+from PySide6.QtGui import QFont, QMovie
 
 class AssistantDialog(QDialog):
     """Popup dialog to choose prompt and generate result from clipboard text."""
@@ -15,15 +16,17 @@ class AssistantDialog(QDialog):
                  prompts: Dict[str, str],
                  api_client,
                  clipboard_mgr,
-                 parent: Optional[Widget] = None) -> None:
+                 hotkey: str = "Ctrl+Shift+V",
+                 parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Clipboard Assistant (MVP)")
+        self.setWindowTitle(f"Clipboard Assistant (熱鍵：{hotkey})")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
 
         self.prompts = prompts
         self.api_client = api_client
         self.clipboard_mgr = clipboard_mgr
         self.original_text = original_text
+        self.hotkey = hotkey
 
         self._build_ui()
 
@@ -36,10 +39,12 @@ class AssistantDialog(QDialog):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         btn_row = QHBoxLayout()
+        self.radio_buttons = []
         for name in self.prompts.keys():
             rb = QRadioButton(name, self)
             self.group.addButton(rb)
             btn_row.addWidget(rb)
+            self.radio_buttons.append(rb)
         layout.addLayout(btn_row)
 
         # default select first option
@@ -57,11 +62,38 @@ class AssistantDialog(QDialog):
         self.input_view.setReadOnly(False)  # allow minor edits if needed
         self.input_view.setPlainText(self.original_text)
         self.input_view.setMinimumHeight(140)
+        # 設定等寬字體
+        font = self.input_view.font()
+        font.setFamily("Consolas")
+        font.setStyleHint(QFont.Monospace)
+        self.input_view.setFont(font)
         layout.addWidget(self.input_view)
+
+        # --- 新增：自動複製結果選項 ---
+        self.auto_copy_chk = QCheckBox("產生後自動複製結果", self)
+        self.auto_copy_chk.setChecked(True)
+        layout.addWidget(self.auto_copy_chk)
+
+        # --- 新增：狀態列 ---
+        self.status_label = QLabel("provider/model · 用時 0.0s · tokens ~0（dummy）", self)
+        self.status_label.setStyleSheet("color: #888; font-size: 11px; margin-bottom: 2px;")
+        layout.addWidget(self.status_label)
+
+        # --- 新增：spinner ---
+        self.spinner_row = QHBoxLayout()
+        self.spinner_label = QLabel(self)
+        self.spinner_label.setVisible(False)
+        self.spinner_movie = QMovie()
+        self.spinner_label.setMovie(self.spinner_movie)
+        self.spinner_row.addWidget(self.spinner_label)
+        self.spinner_row.addStretch(1)
+        layout.addLayout(self.spinner_row)
 
         # actions row (Generate / Pretty JSON / Clear)
         act_row = QHBoxLayout()
         self.btn_generate = QPushButton("產生結果", self)
+        self.btn_generate.setDefault(True)
+        self.btn_generate.setStyleSheet("QPushButton { background-color: #0078d4; color: white; font-weight: bold; } QPushButton:pressed { background-color: #005fa3; }")
         self.btn_pretty = QPushButton("Pretty JSON", self)
         self.btn_clear = QPushButton("清空輸入", self)
         act_row.addWidget(self.btn_generate)
@@ -74,6 +106,8 @@ class AssistantDialog(QDialog):
         self.output_view = QTextEdit(self)
         self.output_view.setReadOnly(True)
         self.output_view.setMinimumHeight(140)
+        # 設定等寬字體
+        self.output_view.setFont(font)
         layout.addWidget(self.output_view)
 
         # bottom row
@@ -95,6 +129,52 @@ class AssistantDialog(QDialog):
         self.btn_paste.clicked.connect(self.on_paste)
         self.btn_close.clicked.connect(self.accept)
 
+        # --- 新增：開啟時自動聚焦並選取內容 ---
+        self.input_view.setFocus()
+        self.input_view.selectAll()
+
+        # --- 新增：快捷鍵與自動聚焦行為 ---
+        self.installEventFilter(self)
+        for rb in self.radio_buttons:
+            rb.toggled.connect(self._on_prompt_radio_toggled)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress:
+            key = event.key()
+            modifiers = event.modifiers()
+            # Ctrl+Enter 產生
+            if (key in (Qt.Key_Return, Qt.Key_Enter)) and (modifiers & Qt.ControlModifier):
+                self.on_generate()
+                return True
+            # Esc 關閉
+            if key == Qt.Key_Escape:
+                self.reject()
+                return True
+            # Ctrl+L 選自訂並聚焦自訂 Prompt
+            if (key == Qt.Key_L) and (modifiers & Qt.ControlModifier):
+                # 找到「自訂」選項並選取
+                for rb in self.radio_buttons:
+                    if rb.text() == "自訂":
+                        rb.setChecked(True)
+                        break
+                self.custom_edit.setFocus()
+                self.custom_edit.selectAll()
+                return True
+            # F6 輸入/結果區切換
+            if key == Qt.Key_F6:
+                if self.input_view.hasFocus():
+                    self.output_view.setFocus()
+                else:
+                    self.input_view.setFocus()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _on_prompt_radio_toggled(self, checked):
+        # 若選到「自訂」自動聚焦自訂 Prompt
+        if checked and self.current_prompt_name() == "自訂":
+            self.custom_edit.setFocus()
+            self.custom_edit.selectAll()
+
     def current_prompt_name(self) -> Optional[str]:
         for b in self.group.buttons():
             if b.isChecked():
@@ -114,6 +194,7 @@ class AssistantDialog(QDialog):
 
     # slots
     def on_generate(self) -> None:
+        import time
         name = self.current_prompt_name()
         if not name:
             QMessageBox.warning(self, "提示", "請先選擇一個動作（或自訂）。")
@@ -125,12 +206,45 @@ class AssistantDialog(QDialog):
 
         prompt = self.build_prompt(name, content)
 
+        # --- spinner & 禁用按鈕 ---
+        self.btn_generate.setEnabled(False)
+        self.btn_pretty.setEnabled(False)
+        self.btn_clear.setEnabled(False)
+        self.spinner_label.setVisible(True)
+        # 可用本地 spinner gif 路徑或用 QMovie 內建
+        # self.spinner_movie.setFileName('spinner.gif')
+        # self.spinner_movie.start()
+        self.spinner_label.setText('產生中...')
+
+        t0 = time.time()
         try:
+            # 模擬用時
             result = self.api_client.generate(prompt)
+            elapsed = time.time() - t0
+            tokens = len(prompt) // 4 + len(result) // 4  # dummy
+            provider = 'local'  # 可改為真實 provider/model
+            model = 'dummy-model'
         except Exception as e:
             result = f"[錯誤] 取得回應失敗：{e}"
+            elapsed = 0.0
+            tokens = 0
+            provider = 'local'
+            model = 'dummy-model'
 
         self.output_view.setPlainText(result)
+
+        # 狀態列更新
+        self.status_label.setText(f"{provider}/{model} · 用時 {elapsed:.2f}s · tokens ~{tokens}")
+
+        # --- 新增：自動複製 ---
+        if hasattr(self, 'auto_copy_chk') and self.auto_copy_chk.isChecked():
+            self.clipboard_mgr.set_text(result)
+
+        # spinner 停止 & 啟用按鈕
+        self.spinner_label.setVisible(False)
+        self.btn_generate.setEnabled(True)
+        self.btn_pretty.setEnabled(True)
+        self.btn_clear.setEnabled(True)
 
     def on_pretty_json(self) -> None:
         txt = self.input_view.toPlainText()

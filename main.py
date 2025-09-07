@@ -23,6 +23,11 @@ class AppController(QObject):
         self.dialog = None
 
     def show_dialog(self):
+        # 若已有對話框且未關閉，則聚焦現有視窗
+        if self.dialog is not None and self.dialog.isVisible():
+            self.dialog.raise_()
+            self.dialog.activateWindow()
+            return
         # fetch clipboard text and pretty print JSON if looks like JSON
         text = self.clipboard.get_text()
         if self.clipboard.looks_like_json(text):
@@ -33,6 +38,7 @@ class AppController(QObject):
             prompts=self.prompts,
             api_client=self.api_client,
             clipboard_mgr=self.clipboard,
+            hotkey=self.config.get("hotkey", "Ctrl+Shift+V"),
         )
         self.dialog = dlg
         dlg.exec()
