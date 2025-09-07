@@ -1,5 +1,7 @@
 from __future__ import annotations
 from typing import Dict, Optional
+import sys
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import (
@@ -20,7 +22,15 @@ class AssistantDialog(QDialog):
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Clipboard Assistant (熱鍵：{hotkey})")
-        self.setWindowIcon(QIcon("C:/Users/88698/Downloads/clipboard_assistant/icon.png"))
+        # use a relative resource path so the app is portable and works when packaged
+        def _resource_path(filename: str) -> str:
+            """Return an absolute path to a resource, working for dev and PyInstaller."""
+            base = getattr(sys, '_MEIPASS', None)
+            if base:
+                return str(Path(base) / filename)
+            return str(Path(__file__).resolve().parent / filename)
+
+        self.setWindowIcon(QIcon(_resource_path("icon.png")))
 
         self.prompts = prompts
         self.api_client = api_client
@@ -42,7 +52,7 @@ class AssistantDialog(QDialog):
         # --- 新增：系統托盤（只建立一次）---
         if not hasattr(self, '_tray_icon_created'):
             self.tray_icon = QSystemTrayIcon(self)
-            self.tray_icon.setIcon(QIcon("C:/Users/88698/Downloads/clipboard_assistant/icon.png"))
+            self.tray_icon.setIcon(QIcon(_resource_path("icon.png")))
             self.tray_icon.setToolTip("Clipboard Assistant")
             tray_menu = QMenu(self)
             show_action = QAction("顯示主視窗", self)
