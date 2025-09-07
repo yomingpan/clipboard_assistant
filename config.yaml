@@ -3,17 +3,23 @@ hotkey: "shift+alt+v"
 
 # LLM API config
 # provider: dummy | openai | openai_compatible | groq | ollama | together
+#openai_api:
+#  provider: "ollama"
+#  # If not provided, base_url will be inferred by provider (see below).
+#  base_url: "http://127.0.0.1:11434/v1"
+#  api_key: ""
+#  model: "gemma3:1b"
+#  # Optional extra headers (e.g., X-Org)
+#  extra_headers: {}
+
 openai_api:
-  provider: "ollama"
-  # If not provided, base_url will be inferred by provider (see below).
-  base_url: "http://127.0.0.1:11434/v1"
+  provider: "groq"
+  base_url: "https://api.groq.com/openai/v1"
   api_key: ""
-  model: "gemma3:1b"
-  # Optional extra headers (e.g., X-Org)
-  extra_headers: {}
+  model: "openai/gpt-oss-20b"
 
 # Built-in prompt templates
 prompt_templates:
-  摘要: "請以條列方式，精簡總結以下內容（最多5點）：\n\n{content}"
+  摘要: "請以條列方式, 精簡總結以下內容(最多5點): \n\n{content}"
   重寫: "請改寫以下內容，使其更清晰、語氣自然，但保留原意：\n\n{content}"
   自訂: ""

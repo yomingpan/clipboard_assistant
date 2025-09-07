@@ -83,3 +83,15 @@ openai_api:
 若要直接指定其他 OpenAI-compatible 服務（如 Meta Llama API、DeepInfra、OpenRouter 等），可設 `provider: "openai_compatible"` 並手動填 `base_url` 與 `api_key`。
 
 > 未安裝 `openai` 時，程式會改用 `requests` 呼叫 `/v1/chat/completions`。
+
+
+
+## 產生exe檔案
+```
+pyinstaller ^
+  --onefile --windowed ^
+  --name ClipboardAssistant ^
+  --add-data "config.yaml;." ^
+  --collect-all PySide6 ^
+  main.py
+```

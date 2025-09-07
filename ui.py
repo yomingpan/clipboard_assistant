@@ -4,9 +4,10 @@ from typing import Dict, Optional
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QLineEdit,
-    QPushButton, QButtonGroup, QRadioButton, QWidget, QMessageBox, QCheckBox
+    QPushButton, QButtonGroup, QRadioButton, QWidget, QMessageBox, QCheckBox,
+    QSystemTrayIcon, QMenu
 )
-from PySide6.QtGui import QFont, QMovie
+from PySide6.QtGui import QFont, QMovie, QIcon, QAction
 
 class AssistantDialog(QDialog):
     """Popup dialog to choose prompt and generate result from clipboard text."""
@@ -21,6 +22,7 @@ class AssistantDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Clipboard Assistant (熱鍵：{hotkey})")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setWindowIcon(QIcon("C:/Users/88698/Downloads/clipboard_assistant/icon.png"))
 
         self.prompts = prompts
         self.api_client = api_client
@@ -29,6 +31,21 @@ class AssistantDialog(QDialog):
         self.hotkey = hotkey
 
         self._build_ui()
+
+        # --- 新增：系統托盤 ---
+        self.tray_icon = QSystemTrayIcon(self)
+        self.tray_icon.setIcon(QIcon("C:/Users/88698/Downloads/clipboard_assistant/icon.png"))
+        self.tray_icon.setToolTip("Clipboard Assistant")
+        tray_menu = QMenu(self)
+        show_action = QAction("顯示主視窗", self)
+        quit_action = QAction("退出程式", self)
+        tray_menu.addAction(show_action)
+        tray_menu.addAction(quit_action)
+        self.tray_icon.setContextMenu(tray_menu)
+        show_action.triggered.connect(self.show_and_raise)
+        quit_action.triggered.connect(self.quit_app)
+        self.tray_icon.activated.connect(self.on_tray_activated)
+        self.tray_icon.show()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -146,13 +163,18 @@ class AssistantDialog(QDialog):
             if (key in (Qt.Key_Return, Qt.Key_Enter)) and (modifiers & Qt.ControlModifier):
                 self.on_generate()
                 return True
-            # Esc 關閉
+            # Esc 縮小到托盤
             if key == Qt.Key_Escape:
-                self.reject()
+                self.hide()
+                self.tray_icon.showMessage(
+                    "Clipboard Assistant",
+                    "程式已縮小到系統托盤，點擊圖示可重新開啟。",
+                    QSystemTrayIcon.Information,
+                    2000
+                )
                 return True
             # Ctrl+L 選自訂並聚焦自訂 Prompt
             if (key == Qt.Key_L) and (modifiers & Qt.ControlModifier):
-                # 找到「自訂」選項並選取
                 for rb in self.radio_buttons:
                     if rb.text() == "自訂":
                         rb.setChecked(True)
@@ -168,6 +190,20 @@ class AssistantDialog(QDialog):
                     self.input_view.setFocus()
                 return True
         return super().eventFilter(obj, event)
+
+    def show_and_raise(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self):
+        self.tray_icon.hide()
+        self.close()
+        QApplication.instance().quit()
+
+    def on_tray_activated(self, reason):
+        if reason == QSystemTrayIcon.Trigger:
+            self.show_and_raise()
 
     def _on_prompt_radio_toggled(self, checked):
         # 若選到「自訂」自動聚焦自訂 Prompt
