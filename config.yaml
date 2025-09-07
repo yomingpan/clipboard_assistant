@@ -1,5 +1,5 @@
 # Global hotkey to open the assistant UI
-hotkey: "shift+alt+v"
+hotkey: "alt+v"
 
 # LLM API config
 # provider: dummy | openai | openai_compatible | groq | ollama | together

@@ -31,7 +31,17 @@ class AssistantDialog(QDialog):
         self.original_text = original_text
         self.hotkey = hotkey
 
+
+
+        self.api_client = api_client
+        self.clipboard_mgr = clipboard_mgr
+        self.original_text = original_text
+        self.hotkey = hotkey
+
         self._build_ui()
+
+        # 啟動時自動隱藏主視窗，只顯示系統托盤
+        self.hide()
 
         # --- 新增：系統托盤（只建立一次）---
         if not hasattr(self, '_tray_icon_created'):
@@ -50,8 +60,21 @@ class AssistantDialog(QDialog):
             self.tray_icon.show()
             self._tray_icon_created = True
 
+
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+
+        # 語言選擇
+        lang_row = QHBoxLayout()
+        lang_row.addWidget(QLabel("輸出語言："))
+        from PySide6.QtWidgets import QComboBox
+        self.lang_combo = QComboBox(self)
+        self.lang_combo.addItem("繁體中文")
+        self.lang_combo.addItem("English")
+        self.lang_combo.setCurrentIndex(0)
+        lang_row.addWidget(self.lang_combo)
+        lang_row.addStretch(1)
+        layout.addLayout(lang_row)
 
         layout.addWidget(QLabel("選擇一個動作，或切換『自訂』來輸入 Prompt："))
 
@@ -134,9 +157,11 @@ class AssistantDialog(QDialog):
         bottom = QHBoxLayout()
         self.btn_copy = QPushButton("複製結果", self)
         self.btn_paste = QPushButton("直接貼上", self)
+        self.btn_minimize = QPushButton("縮小", self)
         self.btn_close = QPushButton("關閉", self)
         bottom.addWidget(self.btn_copy)
         bottom.addWidget(self.btn_paste)
+        bottom.addWidget(self.btn_minimize)
         bottom.addStretch(1)
         bottom.addWidget(self.btn_close)
         layout.addLayout(bottom)
@@ -147,16 +172,29 @@ class AssistantDialog(QDialog):
         self.btn_clear.clicked.connect(lambda: self.input_view.clear())
         self.btn_copy.clicked.connect(self.on_copy)
         self.btn_paste.clicked.connect(self.on_paste)
+        self.btn_minimize.clicked.connect(self.minimize_to_tray)
         self.btn_close.clicked.connect(self.accept)
+    def minimize_to_tray(self):
+        self.hide()
+        if hasattr(self, 'tray_icon'):
+            self.tray_icon.showMessage(
+                "Clipboard Assistant",
+                "程式已縮小到系統托盤，點擊圖示可重新開啟。",
+                QSystemTrayIcon.Information,
+                2000
+            )
 
-        # --- 新增：開啟時自動聚焦並選取內容 ---
-        self.input_view.setFocus()
-        self.input_view.selectAll()
-
-        # --- 新增：快捷鍵與自動聚焦行為 ---
-        self.installEventFilter(self)
-        for rb in self.radio_buttons:
-            rb.toggled.connect(self._on_prompt_radio_toggled)
+    def changeEvent(self, event):
+        from PySide6.QtCore import QEvent
+        if event.type() == QEvent.WindowStateChange:
+            if self.isMinimized():
+                self.minimize_to_tray()
+                event.ignore()
+                return
+        super().changeEvent(event)
+    # self.installEventFilter(self)  # 已於 _build_ui 設定
+    # for rb in self.radio_buttons:  # 已於 _build_ui 設定
+    #     rb.toggled.connect(self._on_prompt_radio_toggled)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyPress:
@@ -196,9 +234,19 @@ class AssistantDialog(QDialog):
         return super().eventFilter(obj, event)
 
     def show_and_raise(self):
+        # 每次顯示視窗時自動刷新剪貼簿內容
+        self.refresh_clipboard_content()
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def refresh_clipboard_content(self):
+        """將最新剪貼簿內容貼到原始內容欄位。"""
+        if hasattr(self.clipboard_mgr, 'get_text'):
+            text = self.clipboard_mgr.get_text()
+            self.input_view.setPlainText(text)
+            self.input_view.setFocus()
+            self.input_view.selectAll()
 
     def quit_app(self):
         self.tray_icon.hide()
@@ -233,6 +281,7 @@ class AssistantDialog(QDialog):
         return template.format(content=content)
 
     # slots
+
     def on_generate(self) -> None:
         import time
         name = self.current_prompt_name()
@@ -244,16 +293,21 @@ class AssistantDialog(QDialog):
             QMessageBox.information(self, "提示", "沒有可處理的內容。")
             return
 
+        # 語言指示
+        lang = self.lang_combo.currentText()
+        if lang == "繁體中文":
+            lang_prefix = "請用繁體中文回答："
+        else:
+            lang_prefix = "Please answer in English: "
+
         prompt = self.build_prompt(name, content)
+        prompt = f"{lang_prefix}\n{prompt}"
 
         # --- spinner & 禁用按鈕 ---
         self.btn_generate.setEnabled(False)
         self.btn_pretty.setEnabled(False)
         self.btn_clear.setEnabled(False)
         self.spinner_label.setVisible(True)
-        # 可用本地 spinner gif 路徑或用 QMovie 內建
-        # self.spinner_movie.setFileName('spinner.gif')
-        # self.spinner_movie.start()
         self.spinner_label.setText('產生中...')
 
         t0 = time.time()
