@@ -23,10 +23,15 @@ class AppController(QObject):
         self.dialog = None
 
     def show_dialog(self):
-        # 若已有對話框且未關閉，則聚焦現有視窗
-        if self.dialog is not None and self.dialog.isVisible():
-            self.dialog.raise_()
-            self.dialog.activateWindow()
+        # 若已有對話框，則只 show/raise，不重建
+        if self.dialog is not None:
+            if self.dialog.isVisible():
+                self.dialog.raise_()
+                self.dialog.activateWindow()
+            else:
+                self.dialog.show()
+                self.dialog.raise_()
+                self.dialog.activateWindow()
             return
         # fetch clipboard text and pretty print JSON if looks like JSON
         text = self.clipboard.get_text()
@@ -41,7 +46,15 @@ class AppController(QObject):
             hotkey=self.config.get("hotkey", "Ctrl+Shift+V"),
         )
         self.dialog = dlg
-        dlg.exec()
+
+        # 當 dialog 完全關閉時，將 self.dialog 設為 None
+        def on_dialog_closed():
+            self.dialog = None
+        dlg.finished.connect(on_dialog_closed)
+
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
 def start_hotkey_listener(bridge: HotkeyBridge, hotkey: str):
     """Run keyboard hotkey listener in a background thread."""
