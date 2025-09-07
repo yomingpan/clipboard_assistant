@@ -92,6 +92,7 @@ pyinstaller ^
   --onefile --windowed ^
   --name ClipboardAssistant ^
   --add-data "config.yaml;." ^
+  --icon "icon.ico" ^
   --collect-all PySide6 ^
   main.py
 ```
