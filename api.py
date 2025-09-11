@@ -1,7 +1,19 @@
 from __future__ import annotations
 import os
 import json
-from typing import Any, Dict
+import logging
+from typing import Any, Dict, Optional
+
+try:
+    from typing import TypedDict  # py39+
+except Exception:  # pragma: no cover
+    TypedDict = dict  # type: ignore
+
+logger = logging.getLogger("clipboard_assistant.api")
+if not logger.handlers:
+    _lvl = os.environ.get("LLM_LOG_LEVEL", "WARNING").upper()
+    logging.basicConfig(level=getattr(logging, _lvl, logging.WARNING))
+
 
 class OpenAIClient:
     """
@@ -10,16 +22,31 @@ class OpenAIClient:
 
     For real calls we try to use the OpenAI python SDK with base_url overrides.
     If openai is not installed, we fallback to plain requests.
+
+    Improvements for better provider support and debugging:
+    - Clear errors with provider/base_url context
+    - Configurable timeout and retries
+    - Safe, optional debug logging
+    - OpenAI-compatible JSON extraction with fallbacks
     """
+
     def __init__(self, api_config: Dict[str, Any]):
-        self.provider = (api_config or {}).get("provider", "dummy")
-        self.model = (api_config or {}).get("model", "gpt-4o-mini")
-        self.api_key = (api_config or {}).get("api_key", "") or os.environ.get("LLM_API_KEY", "")
-        self.base_url = (api_config or {}).get("base_url", "") or self._infer_base_url(self.provider)
-        self.extra_headers = (api_config or {}).get("extra_headers", {}) or {}
+        cfg = api_config or {}
+        self.provider = cfg.get("provider", "dummy")
+        self.model = cfg.get("model", "gpt-4o-mini")
+        self.api_key = cfg.get("api_key", "") or os.environ.get("LLM_API_KEY", "")
+        self.base_url = cfg.get("base_url", "") or self._infer_base_url(self.provider)
+        self.extra_headers = cfg.get("extra_headers", {}) or {}
+        self.timeout = float(cfg.get("timeout", 60))
+        self.max_retries = int(cfg.get("max_retries", 2))
 
         # runtime flags
         self._openai = None  # lazy-loaded openai client
+        self._session = None  # lazy requests session with retries
+
+        # quick validation hints
+        if self.provider == "openai_compatible" and not self.base_url:
+            logger.warning("provider=openai_compatible but base_url is empty; set a valid base_url in config.yaml")
 
     # --- Public API ---
     def generate(self, prompt: str) -> str:
@@ -28,36 +55,51 @@ class OpenAIClient:
             return self._dummy_generate(prompt)
 
         # Real path: prefer OpenAI SDK, else requests
+        sdk_err: Optional[Exception] = None
         try:
             return self._generate_via_openai_sdk(prompt)
-        except Exception as sdk_err:
-            try:
-                return self._generate_via_requests(prompt)
-            except Exception as req_err:
-                return f"[錯誤] 取得回應失敗（{self.provider}）：{sdk_err or req_err}"
+        except Exception as e:  # SDK not installed or provider not fully compatible
+            sdk_err = e
+            logger.debug("SDK path failed: %s", _short_error(e))
+
+        try:
+            return self._generate_via_requests(prompt)
+        except Exception as req_err:
+            logger.debug("Requests path failed: %s", _short_error(req_err))
+            # Consolidated error message for UI
+            prov = self.provider or "unknown"
+            base = self.base_url or "(default)"
+            return (
+                f"[Error] Generation failed.\n"
+                f"- provider: {prov}\n- base_url: {base}\n- model: {self.model}\n"
+                f"- sdk_error: {sdk_err!r}\n- http_error: {req_err!r}"
+            )
 
     # --- Implementations ---
     def _dummy_generate(self, prompt: str) -> str:
         p = (prompt or "").strip().lower()
-        if ("摘要" in prompt) or ("總結" in prompt) or ("summarize" in p):
+        if ("summarize" in p) or ("summary" in p):
             content = prompt[-1200:]
             lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
             out = []
             for ln in lines[:5]:
-                out.append(f"- {ln[:160]}{'…' if len(ln) > 160 else ''}")
-            return "\n".join(out) if out else "- （無法從內容生成摘要，請提供更多文字）"
-        if ("改寫" in prompt) or ("重寫" in prompt) or ("rewrite" in p):
+                trunc = (ln[:160] + " …") if len(ln) > 160 else ln
+                out.append(f"- {trunc}")
+            return "\n".join(out) if out else "- (no content to summarize)"
+        if ("rewrite" in p) or ("paraphrase" in p):
             parts = prompt.split("\n\n", 1)
             return parts[1].strip() if len(parts) > 1 else prompt
-        return f"（Dummy 回應）\n{prompt}"
+        return f"(Dummy reply)\n{prompt}"
 
     def _generate_via_openai_sdk(self, prompt: str) -> str:
         # Lazy import
         if self._openai is None:
             from openai import OpenAI
-            self._openai = OpenAI(api_key=self._resolve_api_key(),
-                                  base_url=self.base_url if self.base_url else None,
-                                  default_headers=self._headers())
+            self._openai = OpenAI(
+                api_key=self._resolve_api_key(),
+                base_url=self.base_url if self.base_url else None,
+                default_headers=self._headers(),
+            )
 
         # Use chat.completions API (OpenAI-compatible shape)
         resp = self._openai.chat.completions.create(
@@ -74,8 +116,35 @@ class OpenAIClient:
         except Exception:
             return json.dumps(resp.model_dump(), ensure_ascii=False)
 
-    def _generate_via_requests(self, prompt: str) -> str:
+    def _get_session(self):
+        if self._session is not None:
+            return self._session
         import requests
+        from requests.adapters import HTTPAdapter
+        try:
+            from urllib3.util.retry import Retry
+        except Exception:  # minimal fallback if urllib3 Retry import path differs
+            from urllib3 import Retry  # type: ignore
+
+        retry = Retry(
+            total=self.max_retries,
+            read=self.max_retries,
+            connect=self.max_retries,
+            backoff_factor=0.5,
+            status_forcelist=[429, 500, 502, 503, 504],
+            allowed_methods=["POST"],
+            raise_on_status=False,
+        )
+        sess = requests.Session()
+        sess.headers.update({"Accept": "application/json"})
+        adapter = HTTPAdapter(max_retries=retry)
+        sess.mount("http://", adapter)
+        sess.mount("https://", adapter)
+        self._session = sess
+        return self._session
+
+    def _generate_via_requests(self, prompt: str) -> str:
+        sess = self._get_session()
         url = self._chat_completions_url()
         headers = {
             "Content-Type": "application/json",
@@ -90,19 +159,114 @@ class OpenAIClient:
             ],
             "temperature": 0.2,
         }
-        r = requests.post(url, headers=headers, json=payload, timeout=60)
-        r.raise_for_status()
+
+        redacted_headers = dict(headers)
+        if "Authorization" in redacted_headers:
+            redacted_headers["Authorization"] = "Bearer ****"
+        logger.debug("POST %s headers=%s payload_keys=%s", url, redacted_headers, list(payload.keys()))
+
+        r = sess.post(url, headers=headers, json=payload, timeout=self.timeout)
+        status = r.status_code
+        text = r.text
+        try:
+            r.raise_for_status()
+        except Exception as http_err:
+            snippet = text[:400].replace("\n", " ") if isinstance(text, str) else str(text)[:400]
+            raise RuntimeError(f"HTTP {status} at {url}: {snippet}") from http_err
+
         data = r.json()
         # Try OpenAI-compatible extraction
         try:
             return data["choices"][0]["message"]["content"].strip()
         except Exception:
             # Some providers use "choices[0].text"
-            if "choices" in data and data["choices"]:
+            if isinstance(data, dict) and data.get("choices"):
                 ch0 = data["choices"][0]
                 if isinstance(ch0, dict) and "text" in ch0:
                     return str(ch0["text"]).strip()
+            # Fallback: return raw json for debugging
             return json.dumps(data, ensure_ascii=False)
+
+    def test_connection(self) -> tuple[bool, str]:
+        """Lightweight connectivity/auth check without altering state.
+        Returns (ok, message).
+        """
+        if self.provider == "dummy":
+            return True, "Dummy provider active"
+
+        sess = self._get_session()
+        base = self.base_url or "https://api.openai.com/v1"
+        if base.endswith("/"):
+            base = base[:-1]
+        models_url = f"{base}/models"
+
+        headers = {
+            "Authorization": f"Bearer {self._resolve_api_key()}",
+            "Accept": "application/json",
+        }
+        headers.update(self._headers())
+
+        try:
+            r = sess.get(models_url, headers=headers, timeout=min(self.timeout, 15))
+            if r.status_code == 200:
+                try:
+                    data = r.json()
+                    count = len(data.get("data", [])) if isinstance(data, dict) else 0
+                    return True, f"GET /models OK · {count} models"
+                except Exception:
+                    return True, "GET /models OK"
+            else:
+                # Fallback to a tiny chat call for OpenAI-compatible servers
+                prompt = "Respond with 'pong' only."
+                url = self._chat_completions_url()
+                payload = {
+                    "model": self.model,
+                    "messages": [
+                        {"role": "user", "content": "ping"},
+                    ],
+                    "temperature": 0.0,
+                }
+                rr = sess.post(url, headers={**headers, "Content-Type": "application/json"}, json=payload, timeout=min(self.timeout, 20))
+                if rr.status_code == 200:
+                    try:
+                        j = rr.json()
+                        content = j.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        if isinstance(content, str) and content:
+                            return True, "chat/completions OK"
+                    except Exception:
+                        pass
+                    return True, "chat/completions OK (unparsed)"
+                else:
+                    return False, f"HTTP {r.status_code} at /models · HTTP {rr.status_code} at /chat/completions"
+        except Exception as e:
+            return False, _short_error(e)
+
+    def list_models(self) -> list[str]:
+        """Return a best-effort list of model ids from the provider.
+        Uses GET /models if available; returns [] on failure.
+        """
+        if self.provider == "dummy":
+            return [self.model]
+        try:
+            sess = self._get_session()
+            base = self.base_url or "https://api.openai.com/v1"
+            if base.endswith("/"):
+                base = base[:-1]
+            url = f"{base}/models"
+            headers = {"Authorization": f"Bearer {self._resolve_api_key()}", "Accept": "application/json"}
+            headers.update(self._headers())
+            r = sess.get(url, headers=headers, timeout=min(self.timeout, 15))
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            items = data.get("data", []) if isinstance(data, dict) else []
+            out: list[str] = []
+            for it in items:
+                if isinstance(it, dict) and isinstance(it.get("id"), str):
+                    out.append(it["id"])
+            return out
+        except Exception:
+            return []
 
     # --- Helpers ---
     def _infer_base_url(self, provider: str) -> str:
@@ -142,3 +306,8 @@ class OpenAIClient:
         headers = {}
         headers.update(self.extra_headers or {})
         return headers
+
+
+def _short_error(e: BaseException) -> str:
+    msg = f"{type(e).__name__}: {e}"
+    return (msg[:300] + " …") if len(msg) > 300 else msg

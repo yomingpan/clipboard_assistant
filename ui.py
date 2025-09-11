@@ -60,6 +60,13 @@ class AssistantDialog(QDialog):
             tray_menu.addAction(show_action)
             tray_menu.addAction(quit_action)
             self.tray_icon.setContextMenu(tray_menu)
+            # Add Settings action into tray menu (before Quit) if possible
+            try:
+                settings_action = QAction("Settings", self)
+                tray_menu.insertAction(quit_action, settings_action)
+                settings_action.triggered.connect(self.open_settings)
+            except Exception:
+                pass
             show_action.triggered.connect(self.show_and_raise)
             quit_action.triggered.connect(self.quit_app)
             self.tray_icon.activated.connect(self.on_tray_activated)
@@ -177,6 +184,9 @@ class AssistantDialog(QDialog):
         bottom.addWidget(self.btn_copy)
         bottom.addWidget(self.btn_paste)
         bottom.addWidget(self.btn_minimize)
+        # Settings button for configuring API
+        self.btn_settings = QPushButton("Settings", self)
+        bottom.addWidget(self.btn_settings)
         bottom.addStretch(1)
         bottom.addWidget(self.btn_close)
         layout.addLayout(bottom)
@@ -188,6 +198,7 @@ class AssistantDialog(QDialog):
         self.btn_copy.clicked.connect(self.on_copy)
         self.btn_paste.clicked.connect(self.on_paste)
         self.btn_minimize.clicked.connect(self.minimize_to_tray)
+        self.btn_settings.clicked.connect(self.open_settings)
         self.btn_close.clicked.connect(self.accept)
 
     def _on_stay_on_top_changed(self, state):
@@ -283,6 +294,30 @@ class AssistantDialog(QDialog):
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.Trigger:
             self.show_and_raise()
+
+    def open_settings(self):
+        """Open the API Settings dialog, test and apply configuration."""
+        try:
+            initial = {
+                "provider": getattr(self.api_client, 'provider', 'dummy'),
+                "base_url": getattr(self.api_client, 'base_url', ''),
+                "api_key": getattr(self.api_client, 'api_key', ''),
+                "model": getattr(self.api_client, 'model', ''),
+                "timeout": float(getattr(self.api_client, 'timeout', 60)),
+                "max_retries": int(getattr(self.api_client, 'max_retries', 2)),
+            }
+        except Exception:
+            initial = {"provider": "dummy", "base_url": "", "api_key": "", "model": "", "timeout": 60, "max_retries": 2}
+
+        dlg = SettingsDialog(initial=initial, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            cfg = dlg.result_config or {}
+            try:
+                from api import OpenAIClient
+                self.api_client = OpenAIClient(cfg)
+                QMessageBox.information(self, "設定", "API 設定已套用。")
+            except Exception as e:
+                QMessageBox.warning(self, "設定", f"套用失敗：{e}")
 
     def _on_prompt_radio_toggled(self, checked):
         # 若選到「自訂」自動聚焦自訂 Prompt
@@ -394,3 +429,173 @@ class AssistantDialog(QDialog):
             keyboard.press_and_release('ctrl+v')
         finally:
             self.accept()
+
+
+class SettingsDialog(QDialog):
+    """Dialog to configure API provider and test connection before applying."""
+    def __init__(self, initial: dict, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("API Settings")
+        self.result_config: Optional[dict] = None
+
+        from PySide6.QtWidgets import QFormLayout, QComboBox, QSpinBox, QDoubleSpinBox
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        # Provider
+        self.provider_combo = QComboBox(self)
+        self.provider_combo.addItems(["dummy", "openai", "openai_compatible", "groq", "ollama", "together"])
+        if initial.get("provider") in ["dummy", "openai", "openai_compatible", "groq", "ollama", "together"]:
+            self.provider_combo.setCurrentText(initial.get("provider"))
+        form.addRow("Provider", self.provider_combo)
+
+        # Base URL
+        self.base_url_edit = QLineEdit(self)
+        self.base_url_edit.setPlaceholderText("e.g. https://api.openai.com/v1")
+        self.base_url_edit.setText(initial.get("base_url", ""))
+        form.addRow("Base URL", self.base_url_edit)
+
+        # API Key
+        self.api_key_edit = QLineEdit(self)
+        self.api_key_edit.setEchoMode(QLineEdit.Password)
+        self.api_key_edit.setText(initial.get("api_key", ""))
+        form.addRow("API Key", self.api_key_edit)
+
+        # Model (editable dropdown with refresh)
+        from PySide6.QtWidgets import QComboBox, QHBoxLayout
+        model_row = QHBoxLayout()
+        self.model_combo = QComboBox(self)
+        self.model_combo.setEditable(True)
+        init_model = initial.get("model", "") or "gpt-4o-mini"
+        if init_model:
+            self.model_combo.addItem(init_model)
+            self.model_combo.setCurrentText(init_model)
+        self.btn_models_refresh = QPushButton("Refresh", self)
+        self.btn_models_refresh.setToolTip("Fetch models from provider")
+        self.btn_models_refresh.clicked.connect(self.on_refresh_models)
+        model_row.addWidget(self.model_combo)
+        model_row.addWidget(self.btn_models_refresh)
+        form.addRow("Model", model_row)
+
+        # Timeout
+        self.timeout_spin = QDoubleSpinBox(self)
+        self.timeout_spin.setRange(5.0, 300.0)
+        self.timeout_spin.setDecimals(0)
+        self.timeout_spin.setSingleStep(5.0)
+        try:
+            self.timeout_spin.setValue(float(initial.get("timeout", 60)))
+        except Exception:
+            self.timeout_spin.setValue(60.0)
+        form.addRow("Timeout (s)", self.timeout_spin)
+
+        # Retries
+        self.retries_spin = QSpinBox(self)
+        self.retries_spin.setRange(0, 5)
+        try:
+            self.retries_spin.setValue(int(initial.get("max_retries", 2)))
+        except Exception:
+            self.retries_spin.setValue(2)
+        form.addRow("Max Retries", self.retries_spin)
+
+        layout.addLayout(form)
+
+        # Save to file option
+        self.save_chk = QCheckBox("Save to config.yaml", self)
+        layout.addWidget(self.save_chk)
+
+        # Buttons
+        btn_row = QHBoxLayout()
+        self.btn_test = QPushButton("Test Connection", self)
+        self.btn_apply = QPushButton("Apply", self)
+        self.btn_cancel = QPushButton("Cancel", self)
+        btn_row.addWidget(self.btn_test)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_apply)
+        btn_row.addWidget(self.btn_cancel)
+        layout.addLayout(btn_row)
+
+        self.btn_test.clicked.connect(self.on_test)
+        self.btn_apply.clicked.connect(self.on_apply)
+        self.btn_cancel.clicked.connect(self.reject)
+
+    def _collect_config(self) -> dict:
+        cfg = {
+            "provider": self.provider_combo.currentText(),
+            "base_url": self.base_url_edit.text().strip(),
+            "api_key": self.api_key_edit.text(),
+            "model": self.model_combo.currentText().strip() or "gpt-4o-mini",
+            "timeout": float(self.timeout_spin.value()),
+            "max_retries": int(self.retries_spin.value()),
+        }
+        return cfg
+
+    def _collect_config_no_model(self) -> dict:
+        # Helper for listing models using current fields except model
+        return {
+            "provider": self.provider_combo.currentText(),
+            "base_url": self.base_url_edit.text().strip(),
+            "api_key": self.api_key_edit.text(),
+            "timeout": float(self.timeout_spin.value()),
+            "max_retries": int(self.retries_spin.value()),
+        }
+
+    def on_test(self):
+        cfg = self._collect_config()
+        try:
+            from api import OpenAIClient
+            client = OpenAIClient(cfg)
+            ok, msg = client.test_connection()
+            if ok:
+                QMessageBox.information(self, "Test", f"Success: {msg}")
+            else:
+                QMessageBox.warning(self, "Test", f"Failed: {msg}")
+        except Exception as e:
+            QMessageBox.critical(self, "Test", f"Error: {e}")
+
+    def on_refresh_models(self):
+        try:
+            from api import OpenAIClient
+            cfg = self._collect_config_no_model()
+            # Provide a default model to avoid empty during construction
+            cfg.setdefault("model", self.model_combo.currentText().strip() or "gpt-4o-mini")
+            client = OpenAIClient(cfg)
+            models = client.list_models()
+            if models:
+                current = self.model_combo.currentText().strip()
+                self.model_combo.clear()
+                self.model_combo.addItems(models)
+                if current and current in models:
+                    self.model_combo.setCurrentText(current)
+            else:
+                QMessageBox.information(self, "Models", "No models returned by provider.")
+        except Exception as e:
+            QMessageBox.warning(self, "Models", f"Could not load models: {e}")
+
+    def on_apply(self):
+        cfg = self._collect_config()
+        self.result_config = cfg
+        if self.save_chk.isChecked():
+            self._save_to_config_yaml(cfg)
+        self.accept()
+
+    def _save_to_config_yaml(self, cfg: dict):
+        try:
+            import yaml
+            path = Path("config.yaml")
+            data = {}
+            if path.exists():
+                with open(path, "r", encoding="utf-8") as f:
+                    data = yaml.safe_load(f) or {}
+            data["openai_api"] = {
+                "provider": cfg.get("provider"),
+                "base_url": cfg.get("base_url", ""),
+                "api_key": cfg.get("api_key", ""),
+                "model": cfg.get("model", "gpt-4o-mini"),
+                "timeout": cfg.get("timeout", 60),
+                "max_retries": cfg.get("max_retries", 2),
+            }
+            with open(path, "w", encoding="utf-8") as f:
+                yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+        except Exception as e:
+            QMessageBox.warning(self, "Save", f"Could not save config.yaml: {e}")
