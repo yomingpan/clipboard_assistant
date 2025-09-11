@@ -88,11 +88,23 @@ openai_api:
 
 ## 產生exe檔案
 ```
+Windows 打包指令（含托盤與圖示）
+
 pyinstaller ^
   --onefile --windowed ^
   --name ClipboardAssistant ^
   --add-data "config.yaml;." ^
+  --add-data "icon.png;." ^
   --icon "icon.ico" ^
   --collect-all PySide6 ^
   main.py
+
+說明：
+- `--icon icon.ico` 設定 EXE 的檔案圖示（Windows 需要 .ico）。
+- `--add-data icon.png;.` 隨包帶入 UI 與系統托盤用到的 PNG 圖示（程式會透過 `_MEIPASS` 讀取）。
+- `--windowed` 避免跳出主控台視窗。
+
+注意事項：
+- main.py 已呼叫 `app.setQuitOnLastWindowClosed(False)`，視窗隱藏或關閉時應保持在系統托盤常駐（Esc 只會隱藏視窗，不會結束程式）。
+- 若托盤圖示仍未顯示，請確認 `icon.png` 與 `icon.ico` 存在於專案根目錄，且被如上指令一併打包。
 ```

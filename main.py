@@ -71,6 +71,8 @@ def main():
         config = yaml.safe_load(f)
 
     app = QApplication(sys.argv)
+    # Keep running when windows are hidden/closed (for system tray behavior)
+    app.setQuitOnLastWindowClosed(False)
 
     controller = AppController(config)
     bridge = HotkeyBridge()

@@ -29,6 +29,31 @@ openai_api:
   client_key: ""
   insecure_skip_verify: false
 
+# Optional: multiple provider profiles
+# 在主畫面「設定檔」可下拉選擇，點「刷新」讀取本區塊、點「套用」切換。
+profiles:
+  groq-default:
+    provider: "groq"
+    base_url: "https://api.groq.com/openai/v1"
+    api_key: "${GROQ_API_KEY}"
+    model: "llama-3.1-8b-instant"
+    timeout: 60
+    max_retries: 2
+  openai-default:
+    provider: "openai"
+    base_url: "https://api.openai.com/v1"
+    api_key: "${OPENAI_API_KEY}"
+    model: "gpt-4o-mini"
+    timeout: 60
+    max_retries: 2
+  ollama-local:
+    provider: "ollama"
+    base_url: "http://localhost:11434/v1"
+    api_key: "ollama"   # placeholder; Ollama 通常不驗證
+    model: "llama3.1:8b"
+    timeout: 60
+    max_retries: 2
+
 # Built-in prompt templates
 prompt_templates:
   摘要: "請以條列方式, 精簡總結以下內容(最多5點): \n\n{content}"
