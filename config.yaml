@@ -17,6 +17,17 @@ openai_api:
   base_url: "https://api.groq.com/openai/v1"
   api_key: ""
   model: "openai/gpt-oss-20b"
+  # Request tuning
+  timeout: 60           # seconds
+  max_retries: 2        # retry on 429/5xx
+  # TLS certificates (optional)
+  # - ca_cert: path to custom CA bundle (PEM)
+  # - client_cert/client_key: for mTLS if your gateway requires it
+  # - insecure_skip_verify: true to skip TLS verification (NOT recommended)
+  ca_cert: ""
+  client_cert: ""
+  client_key: ""
+  insecure_skip_verify: false
 
 # Built-in prompt templates
 prompt_templates:

@@ -438,7 +438,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("API Settings")
         self.result_config: Optional[dict] = None
 
-        from PySide6.QtWidgets import QFormLayout, QComboBox, QSpinBox, QDoubleSpinBox
+        from PySide6.QtWidgets import QFormLayout, QComboBox, QSpinBox, QDoubleSpinBox, QFileDialog
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -450,11 +450,102 @@ class SettingsDialog(QDialog):
             self.provider_combo.setCurrentText(initial.get("provider"))
         form.addRow("Provider", self.provider_combo)
 
+        # Base URL auto-suggestions per provider
+        self._provider_base_defaults = {
+            "openai": "https://api.openai.com/v1",
+            "openai_compatible": "https://your.gateway/v1",
+            "groq": "https://api.groq.com/openai/v1",
+            "ollama": "http://localhost:11434/v1",
+            "together": "https://api.together.xyz/v1",
+            "dummy": "",
+        }
+
         # Base URL
         self.base_url_edit = QLineEdit(self)
         self.base_url_edit.setPlaceholderText("e.g. https://api.openai.com/v1")
         self.base_url_edit.setText(initial.get("base_url", ""))
         form.addRow("Base URL", self.base_url_edit)
+
+        # Track last auto-filled value to avoid clobbering user-entered URLs
+        self._last_auto_base_url = None
+        try:
+            prov = self.provider_combo.currentText()
+            default_url = self._provider_base_defaults.get(prov, "")
+            if not self.base_url_edit.text().strip() and default_url:
+                self.base_url_edit.setText(default_url)
+                self._last_auto_base_url = default_url
+        except Exception:
+            pass
+        def _on_provider_changed(text: str):
+            try:
+                new_default = self._provider_base_defaults.get(text, "")
+                current = self.base_url_edit.text().strip()
+                # If current is empty or equals the previous auto-filled value, replace with new default
+                if (not current) or (self._last_auto_base_url and current == self._last_auto_base_url):
+                    self.base_url_edit.setText(new_default)
+                    self._last_auto_base_url = new_default
+                # Also update placeholder to hint expected base
+                if new_default:
+                    self.base_url_edit.setPlaceholderText(new_default)
+                else:
+                    self.base_url_edit.setPlaceholderText("Base URL (optional)")
+            except Exception:
+                pass
+        self.provider_combo.currentTextChanged.connect(_on_provider_changed)
+
+        # TLS: CA Certificate (custom root CA / bundle)
+        ca_row = QHBoxLayout()
+        self.ca_edit = QLineEdit(self)
+        self.ca_edit.setPlaceholderText("Path to CA cert / bundle (.pem/.crt)")
+        self.ca_edit.setText(str(initial.get("ca_cert", "")))
+        self.btn_browse_ca = QPushButton("Browse", self)
+        def _pick_ca():
+            path, _ = QFileDialog.getOpenFileName(self, "Select CA Certificate", "", "Cert Files (*.pem *.crt *.cer *.cert);;All Files (*)")
+            if path:
+                self.ca_edit.setText(path)
+        self.btn_browse_ca.clicked.connect(_pick_ca)
+        ca_row.addWidget(self.ca_edit)
+        ca_row.addWidget(self.btn_browse_ca)
+        form.addRow("CA Cert", ca_row)
+
+        # TLS: Client Certificate and Key (mTLS)
+        ccert_row = QHBoxLayout()
+        self.client_cert_edit = QLineEdit(self)
+        self.client_cert_edit.setPlaceholderText("Client certificate (.pem/.crt)")
+        self.client_cert_edit.setText(str(initial.get("client_cert", "")))
+        self.btn_browse_client_cert = QPushButton("Browse", self)
+        def _pick_client_cert():
+            path, _ = QFileDialog.getOpenFileName(self, "Select Client Certificate", "", "Cert Files (*.pem *.crt *.cer *.cert);;All Files (*)")
+            if path:
+                self.client_cert_edit.setText(path)
+        self.btn_browse_client_cert.clicked.connect(_pick_client_cert)
+        ccert_row.addWidget(self.client_cert_edit)
+        ccert_row.addWidget(self.btn_browse_client_cert)
+        form.addRow("Client Cert", ccert_row)
+
+        ckey_row = QHBoxLayout()
+        self.client_key_edit = QLineEdit(self)
+        self.client_key_edit.setPlaceholderText("Client private key (.key/.pem)")
+        self.client_key_edit.setText(str(initial.get("client_key", "")))
+        self.btn_browse_client_key = QPushButton("Browse", self)
+        def _pick_client_key():
+            path, _ = QFileDialog.getOpenFileName(self, "Select Client Private Key", "", "Key Files (*.key *.pem);;All Files (*)")
+            if path:
+                self.client_key_edit.setText(path)
+        self.btn_browse_client_key.clicked.connect(_pick_client_key)
+        ckey_row.addWidget(self.client_key_edit)
+        ckey_row.addWidget(self.btn_browse_client_key)
+        form.addRow("Client Key", ckey_row)
+
+        # TLS hint label
+        tls_hint = QLabel("PEM format recommended. For mTLS, provide both Client Cert and Client Key. ")
+        tls_hint.setStyleSheet("color: gray; font-size: 11px;")
+        form.addRow("", tls_hint)
+
+        # TLS: Insecure (skip verification)
+        self.skip_verify_chk = QCheckBox("Skip TLS verification (not recommended)", self)
+        self.skip_verify_chk.setChecked(bool(initial.get("insecure_skip_verify", False)))
+        form.addRow("TLS", self.skip_verify_chk)
 
         # API Key
         self.api_key_edit = QLineEdit(self)
@@ -463,7 +554,7 @@ class SettingsDialog(QDialog):
         form.addRow("API Key", self.api_key_edit)
 
         # Model (editable dropdown with refresh)
-        from PySide6.QtWidgets import QComboBox, QHBoxLayout
+        # QComboBox already imported above for this dialog; QHBoxLayout available module-wide
         model_row = QHBoxLayout()
         self.model_combo = QComboBox(self)
         self.model_combo.setEditable(True)
@@ -527,6 +618,11 @@ class SettingsDialog(QDialog):
             "model": self.model_combo.currentText().strip() or "gpt-4o-mini",
             "timeout": float(self.timeout_spin.value()),
             "max_retries": int(self.retries_spin.value()),
+            # TLS
+            "ca_cert": self.ca_edit.text().strip() or None,
+            "client_cert": self.client_cert_edit.text().strip() or None,
+            "client_key": self.client_key_edit.text().strip() or None,
+            "insecure_skip_verify": bool(self.skip_verify_chk.isChecked()),
         }
         return cfg
 
@@ -538,6 +634,10 @@ class SettingsDialog(QDialog):
             "api_key": self.api_key_edit.text(),
             "timeout": float(self.timeout_spin.value()),
             "max_retries": int(self.retries_spin.value()),
+            "ca_cert": self.ca_edit.text().strip() or None,
+            "client_cert": self.client_cert_edit.text().strip() or None,
+            "client_key": self.client_key_edit.text().strip() or None,
+            "insecure_skip_verify": bool(self.skip_verify_chk.isChecked()),
         }
 
     def on_test(self):
@@ -594,6 +694,10 @@ class SettingsDialog(QDialog):
                 "model": cfg.get("model", "gpt-4o-mini"),
                 "timeout": cfg.get("timeout", 60),
                 "max_retries": cfg.get("max_retries", 2),
+                "ca_cert": cfg.get("ca_cert") or "",
+                "client_cert": cfg.get("client_cert") or "",
+                "client_key": cfg.get("client_key") or "",
+                "insecure_skip_verify": bool(cfg.get("insecure_skip_verify", False)),
             }
             with open(path, "w", encoding="utf-8") as f:
                 yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
