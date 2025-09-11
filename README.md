@@ -22,6 +22,46 @@ py -3 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 ```
 
+## 背景快捷鍵與通知
+
+無需開啟 UI 也能快速處理選取文字，並把結果放回剪貼簿，完成後以系統通知提醒。
+
+- 預設快捷鍵：`background_hotkey`（例如 `ctrl+alt+x`）
+- 流程：熱鍵 → 自動送出 Ctrl+C 取得選取 → 生成/處理 → 覆寫剪貼簿 → 顯示通知「已完成，結果已在剪貼簿」
+- 語言與模式：
+  - 若 UI 面板已開啟：跟隨面板當下的「輸出語言」與「摘要/重寫/自訂」選擇。
+  - 若 UI 面板未開啟：使用 `config.yaml` 的 `background_language` 與 `background_prompt`。
+- 通知：`notify_on_complete: true`（預設 true）
+
+在 `config.yaml` 可調整：
+
+```yaml
+# 背景處理快捷鍵（不開 UI）
+background_hotkey: "ctrl+alt+x"
+
+# 熱鍵觸發時，先送出 Ctrl+C 自動複製選取內容
+background_auto_copy: true
+
+# 完成後顯示系統通知
+notify_on_complete: true
+
+# 送出 Ctrl+C 後等待（毫秒），讓剪貼簿完成更新
+copy_delay_ms: 80
+
+# 無面板時的輸出語言：zh-TW 或 en
+background_language: zh-TW
+
+# 無面板時的背景模板：
+# 1) 直接提供含 {content} 的模板字串；或
+# 2) 指定已存在於 prompt_templates 的鍵名（例如："摘要" 或 "重寫"）
+# background_prompt: "請改寫以下內容，使其更清晰易讀並保留重點：\n\n{content}"
+# background_prompt: "重寫"
+```
+
+說明：
+- 若 provider 需要 API Key（openai/openai_compatible/groq/together）但未設定，背景熱鍵會自動改用 Dummy provider，並顯示托盤提示，避免直接報錯。
+- `keyboard` 套件在部分環境註冊全域熱鍵可能需要系統管理員權限。
+
 ## 執行
 
 ```powershell
