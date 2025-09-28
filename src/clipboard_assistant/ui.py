@@ -1,8 +1,5 @@
 from __future__ import annotations
 from typing import Dict, Optional
-import sys
-from pathlib import Path
-
 from PySide6.QtCore import Qt, QEvent, QSettings, QTimer
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QLineEdit,
@@ -11,6 +8,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QFont, QMovie, QIcon, QAction
 from PySide6.QtWidgets import QApplication
+
+from .paths import config_path, resource_path
 
 class AssistantDialog(QDialog):
     def __init__(self,
@@ -22,15 +21,9 @@ class AssistantDialog(QDialog):
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Clipboard Assistant (熱鍵：{hotkey})")
-        # use a relative resource path so the app is portable and works when packaged
-        def _resource_path(filename: str) -> str:
-            """Return an absolute path to a resource, working for dev and PyInstaller."""
-            base = getattr(sys, '_MEIPASS', None)
-            if base:
-                return str(Path(base) / filename)
-            return str(Path(__file__).resolve().parent / filename)
-
-        self.setWindowIcon(QIcon(_resource_path("icon.png")))
+        # Use packaged resource helper so the app is portable across dev/bundle runs
+        icon_path = resource_path("icon.png")
+        self.setWindowIcon(QIcon(str(icon_path)))
 
         self.prompts = prompts
         self.api_client = api_client
@@ -52,7 +45,7 @@ class AssistantDialog(QDialog):
         # --- 新增：系統托盤（只建立一次）---
         if not hasattr(self, '_tray_icon_created'):
             self.tray_icon = QSystemTrayIcon(self)
-            self.tray_icon.setIcon(QIcon(_resource_path("icon.png")))
+            self.tray_icon.setIcon(QIcon(str(icon_path)))
             self.tray_icon.setToolTip("Clipboard Assistant")
             tray_menu = QMenu(self)
             show_action = QAction("顯示主視窗", self)
@@ -406,7 +399,7 @@ class AssistantDialog(QDialog):
         if dlg.exec() == QDialog.Accepted:
             cfg = dlg.result_config or {}
             try:
-                from api import OpenAIClient
+                from .api import OpenAIClient
                 self.api_client = OpenAIClient(cfg)
                 QMessageBox.information(self, "設定", "API 設定已套用。")
             except Exception as e:
@@ -575,7 +568,7 @@ class AssistantDialog(QDialog):
     # --- 模型選擇（主視窗） ---
     def on_refresh_models_main(self):
         try:
-            from api import OpenAIClient
+            from .api import OpenAIClient
             cfg = {
                 "provider": getattr(self.api_client, 'provider', 'dummy'),
                 "base_url": getattr(self.api_client, 'base_url', ''),
@@ -612,8 +605,7 @@ class AssistantDialog(QDialog):
     def on_profiles_refresh(self):
         try:
             import yaml
-            from pathlib import Path
-            path = Path("config.yaml")
+            path = config_path()
             self.profile_combo.clear()
             if not path.exists():
                 self.profile_combo.addItem("（找不到 config.yaml）")
@@ -642,9 +634,8 @@ class AssistantDialog(QDialog):
             return
         try:
             import yaml
-            from pathlib import Path
-            from api import OpenAIClient
-            path = Path("config.yaml")
+            from .api import OpenAIClient
+            path = config_path()
             if not path.exists():
                 QMessageBox.warning(self, "設定檔", "找不到 config.yaml。")
                 return
@@ -902,7 +893,7 @@ class SettingsDialog(QDialog):
     def on_test(self):
         cfg = self._collect_config()
         try:
-            from api import OpenAIClient
+            from .api import OpenAIClient
             client = OpenAIClient(cfg)
             ok, msg = client.test_connection()
             if ok:
@@ -914,7 +905,7 @@ class SettingsDialog(QDialog):
 
     def on_refresh_models(self):
         try:
-            from api import OpenAIClient
+            from .api import OpenAIClient
             cfg = self._collect_config_no_model()
             # Provide a default model to avoid empty during construction
             cfg.setdefault("model", self.model_combo.currentText().strip() or "gpt-4o-mini")
@@ -941,7 +932,8 @@ class SettingsDialog(QDialog):
     def _save_to_config_yaml(self, cfg: dict):
         try:
             import yaml
-            path = Path("config.yaml")
+            path = config_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
             data = {}
             if path.exists():
                 with open(path, "r", encoding="utf-8") as f:
@@ -965,7 +957,7 @@ class SettingsDialog(QDialog):
 
     def _run_live_validate(self):
         try:
-            from api import OpenAIClient
+            from .api import OpenAIClient
             cfg = self._collect_config()
             # Keep validation quick
             cfg["timeout"] = min(float(cfg.get("timeout", 60)), 8.0)
