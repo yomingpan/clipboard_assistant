@@ -89,6 +89,7 @@ class AssistantDialog(QDialog):
         lang_row = QHBoxLayout()
         lang_row.addWidget(QLabel("輸出語言："))
         self.lang_combo = QComboBox(self)
+        self.lang_combo.addItem("自動")
         self.lang_combo.addItem("繁體中文")
         self.lang_combo.addItem("English")
         self.lang_combo.setCurrentIndex(0)
@@ -105,25 +106,16 @@ class AssistantDialog(QDialog):
         self.profile_combo.currentIndexChanged.connect(self.on_profile_selected)
         profiles_models_row.addWidget(self.profile_combo)
 
-        self.btn_profiles_refresh = QPushButton("刷新", self)
-        self.btn_profiles_refresh.setToolTip("重新載入 config.yaml 的設定檔")
-        self.btn_profiles_refresh.clicked.connect(self.on_profiles_refresh)
-        profiles_models_row.addWidget(self.btn_profiles_refresh)
-
         profiles_models_row.addSpacing(12)
         profiles_models_row.addWidget(QLabel("模型"))
         self.model_combo_main = QComboBox(self)
         self.model_combo_main.setEditable(True)
         current_model = getattr(self.api_client, 'model', '') or 'gpt-4o-mini'
-        self.model_combo_main.addItem(current_model)
-        self.model_combo_main.setCurrentText(current_model)
+        if current_model:
+            self.model_combo_main.addItem(current_model)
+            self.model_combo_main.setCurrentText(current_model)
         self.model_combo_main.currentTextChanged.connect(self.on_model_changed)
         profiles_models_row.addWidget(self.model_combo_main)
-
-        self.btn_models_refresh_main = QPushButton("刷新", self)
-        self.btn_models_refresh_main.setToolTip("從目前設定檔載入可用模型")
-        self.btn_models_refresh_main.clicked.connect(self.on_refresh_models_main)
-        profiles_models_row.addWidget(self.btn_models_refresh_main)
         profiles_models_row.addStretch(1)
         layout.addLayout(profiles_models_row)
 
@@ -198,7 +190,7 @@ class AssistantDialog(QDialog):
         layout.addWidget(self.status_label)
 
         try:
-            hints = QLabel("Ctrl+Enter 產生 • Esc 最小化 • Ctrl+L 自訂 • Ctrl+Shift+R 讀取剪貼簿 • Ctrl+, 設定", self)
+            hints = QLabel("Ctrl+Enter 產生 • Esc 最小化 • Ctrl+L 自訂 • Ctrl+Shift+R 讀取剪貼簿 • Ctrl+U 語言 • Ctrl+, 設定", self)
             hints.setStyleSheet("color:#888; font-size:11px; margin-top:4px;")
             layout.addWidget(hints)
             self.hints_label = hints
@@ -213,6 +205,8 @@ class AssistantDialog(QDialog):
         self.shortcut_reload_clipboard.activated.connect(self.on_reload_clipboard)
         self.shortcut_settings = QShortcut(QKeySequence("Ctrl+,"), self)
         self.shortcut_settings.activated.connect(self.open_settings)
+        self.shortcut_language = QShortcut(QKeySequence("Ctrl+U"), self)
+        self.shortcut_language.activated.connect(self._cycle_language)
 
     def update_status(self, detail: str, *, elapsed: float | None = None, tokens: int | None = None) -> None:
         try:
@@ -228,17 +222,27 @@ class AssistantDialog(QDialog):
             provider = (getattr(self.api_client, 'provider', '') or '').strip() or 'unknown'
         except Exception:
             provider = 'unknown'
-        summary = f"Lang: {lang} | Provider: {provider} | Profile: {profile} | Model: {model_text or 'unknown-model'}"
-        detail_line = f"Status: {detail}"
+        summary = f"語言：{lang} | 提供者：{provider} | 設定檔：{profile} | 模型：{model_text or 'unknown-model'}"
+        detail_line = f"狀態：{detail}"
         metrics = []
         if elapsed is not None:
-            metrics.append(f"Elapsed {elapsed:.2f}s")
+            metrics.append(f"用時 {elapsed:.2f}s")
         if tokens is not None:
             metrics.append(f"Tokens ~{tokens}")
         if metrics:
-            detail_line = f"{detail_line} | {' | '.join(metrics)}"
+            detail_line = f"{detail_line} · {' · '.join(metrics)}"
         if hasattr(self, 'status_label') and self.status_label is not None:
             self.status_label.setText(f"{summary}\n{detail_line}")
+
+    def _cycle_language(self) -> None:
+        try:
+            count = self.lang_combo.count()
+        except Exception:
+            return
+        if not count:
+            return
+        next_index = (self.lang_combo.currentIndex() + 1) % count
+        self.lang_combo.setCurrentIndex(next_index)
 
     def on_language_changed(self, text: str) -> None:
         self.update_status(f"Language switched to {text}")
@@ -321,6 +325,9 @@ class AssistantDialog(QDialog):
                 self.custom_edit.setFocus()
                 self.custom_edit.selectAll()
                 return True
+            if (key == Qt.Key_U) and (modifiers & Qt.ControlModifier):
+                self._cycle_language()
+                return True
             # Ctrl+Shift+R 手動讀取剪貼簿
             if key == Qt.Key_R and (modifiers & Qt.ControlModifier) and (modifiers & Qt.ShiftModifier):
                 self.on_reload_clipboard()
@@ -376,6 +383,8 @@ class AssistantDialog(QDialog):
                 "max_retries": 2,
             }
 
+        initial["profile_name"] = self.current_profile_name or ""
+
         dlg = SettingsDialog(initial=initial, parent=self)
         if dlg.exec() == QDialog.Accepted:
             cfg = dlg.result_config or {}
@@ -396,6 +405,11 @@ class AssistantDialog(QDialog):
                     pass
                 detail = f"API settings applied: provider={provider}, base={base_url}"
                 self.update_status(detail)
+                saved_profile = getattr(dlg, 'result_profile_name', None)
+                if saved_profile:
+                    self.current_profile_name = saved_profile
+                    self.on_profiles_refresh()
+                    self.update_status(detail)
                 QMessageBox.information(self, "Settings", "API settings applied.")
             except Exception as e:
                 self.update_status(f"API settings failed: {e}")
@@ -438,11 +452,14 @@ class AssistantDialog(QDialog):
         lang = self.lang_combo.currentText()
         if lang == "繁體中文":
             lang_prefix = "請用繁體中文回答："
-        else:
+        elif lang == "English":
             lang_prefix = "Please answer in English: "
+        else:
+            lang_prefix = ""
 
         prompt = self.build_prompt(name, self.latest_input or '')
-        prompt = f"{lang_prefix}\n{prompt}"
+        if lang_prefix:
+            prompt = f"{lang_prefix}\n{prompt}"
 
         self.btn_generate.setEnabled(False)
         self.update_status("產生中，請稍候…")
@@ -690,11 +707,17 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("API Settings")
         self.result_config: Optional[dict] = None
+        self.result_profile_name: Optional[str] = None
 
         from PySide6.QtWidgets import QFormLayout, QComboBox, QSpinBox, QDoubleSpinBox, QFileDialog
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
+
+        self.profile_name_edit = QLineEdit(self)
+        self.profile_name_edit.setPlaceholderText("Profile name (for Save)")
+        self.profile_name_edit.setText(str(initial.get("profile_name", "")))
+        form.addRow("Profile Name", self.profile_name_edit)
 
         # Provider
         self.provider_combo = QComboBox(self)
@@ -845,7 +868,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(form)
 
         # Save to file option
-        self.save_chk = QCheckBox("Save to config.yaml", self)
+        self.save_chk = QCheckBox("Save profile to config.yaml", self)
         layout.addWidget(self.save_chk)
 
         # Live validation status
@@ -945,35 +968,49 @@ class SettingsDialog(QDialog):
     def on_apply(self):
         cfg = self._collect_config()
         self.result_config = cfg
+        profile_name = self.profile_name_edit.text().strip()
+        self.result_profile_name = None
         if self.save_chk.isChecked():
-            self._save_to_config_yaml(cfg)
+            if not profile_name:
+                QMessageBox.warning(self, 'Profiles', 'Please provide a profile name before saving.')
+                return
+            try:
+                self._save_to_config_yaml(cfg, profile_name)
+                self.result_profile_name = profile_name
+            except Exception:
+                return
         self.accept()
 
-    def _save_to_config_yaml(self, cfg: dict):
+    def _save_to_config_yaml(self, cfg: dict, profile_name: str) -> None:
         try:
             import yaml
             path = config_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             data = {}
             if path.exists():
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, 'r', encoding='utf-8') as f:
                     data = yaml.safe_load(f) or {}
-            data["openai_api"] = {
-                "provider": cfg.get("provider"),
-                "base_url": cfg.get("base_url", ""),
-                "api_key": cfg.get("api_key", ""),
-                "model": cfg.get("model", "gpt-4o-mini"),
-                "timeout": cfg.get("timeout", 60),
-                "max_retries": cfg.get("max_retries", 2),
-                "ca_cert": cfg.get("ca_cert") or "",
-                "client_cert": cfg.get("client_cert") or "",
-                "client_key": cfg.get("client_key") or "",
-                "insecure_skip_verify": bool(cfg.get("insecure_skip_verify", False)),
+            profile_entry = {
+                'provider': cfg.get('provider'),
+                'base_url': cfg.get('base_url', ''),
+                'api_key': cfg.get('api_key', ''),
+                'model': cfg.get('model', 'gpt-4o-mini'),
+                'timeout': cfg.get('timeout', 60),
+                'max_retries': cfg.get('max_retries', 2),
+                'ca_cert': cfg.get('ca_cert') or '',
+                'client_cert': cfg.get('client_cert') or '',
+                'client_key': cfg.get('client_key') or '',
+                'insecure_skip_verify': bool(cfg.get('insecure_skip_verify', False)),
             }
-            with open(path, "w", encoding="utf-8") as f:
+            data['openai_api'] = profile_entry.copy()
+            profiles = data.get('profiles') or {}
+            profiles[profile_name] = profile_entry
+            data['profiles'] = profiles
+            with open(path, 'w', encoding='utf-8') as f:
                 yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
         except Exception as e:
-            QMessageBox.warning(self, "Save", f"Could not save config.yaml: {e}")
+            QMessageBox.warning(self, 'Save', f'Could not save config.yaml: {e}')
+            raise
 
     def _run_live_validate(self):
         try:
