@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QPushButton, QButtonGroup, QRadioButton, QWidget, QMessageBox, QCheckBox,
     QSystemTrayIcon, QMenu, QComboBox
 )
-from PySide6.QtGui import QFont, QMovie, QIcon, QAction
+from PySide6.QtGui import QFont, QIcon, QAction, QShortcut, QKeySequence
 from PySide6.QtWidgets import QApplication
 
 from .paths import config_path, resource_path
@@ -31,10 +31,17 @@ class AssistantDialog(QDialog):
         self.original_text = original_text
         self.hotkey = hotkey
 
-        # 新增：視窗最上層選項預設為True
+        self.current_profile_name: Optional[str] = None
+        self.profile_definitions: Dict[str, dict] = {}
+        self.latest_input: str = (original_text or '').strip()
+        self.last_generation_elapsed: float = 0.0
+        self.last_token_estimate: int = 0
+
+        # 視窗維持最上層
         self.stay_on_top = True
 
         self._build_ui()
+        self.update_status('Ready')
 
         # 啟動時自動隱藏主視窗，只顯示系統托盤
         self.hide()
@@ -74,59 +81,60 @@ class AssistantDialog(QDialog):
             self._settings = None
 
 
+
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
 
         # 語言選擇
         lang_row = QHBoxLayout()
         lang_row.addWidget(QLabel("輸出語言："))
-        from PySide6.QtWidgets import QComboBox
         self.lang_combo = QComboBox(self)
         self.lang_combo.addItem("繁體中文")
         self.lang_combo.addItem("English")
         self.lang_combo.setCurrentIndex(0)
+        self.lang_combo.currentTextChanged.connect(self.on_language_changed)
         lang_row.addWidget(self.lang_combo)
         lang_row.addStretch(1)
         layout.addLayout(lang_row)
 
-        # 供應商設定檔（Profiles）
-        prof_row = QHBoxLayout()
-        prof_row.addWidget(QLabel("設定檔"))
+        # 設定檔與模型於同一列
+        profiles_models_row = QHBoxLayout()
+        profiles_models_row.addWidget(QLabel("設定檔"))
         self.profile_combo = QComboBox(self)
         self.profile_combo.setEditable(False)
-        self.btn_profiles_refresh = QPushButton("刷新", self)
-        self.btn_profiles_apply = QPushButton("套用", self)
-        self.btn_profiles_refresh.clicked.connect(self.on_profiles_refresh)
-        self.btn_profiles_apply.clicked.connect(self.on_profiles_apply)
-        # 初始化時嘗試載入 profiles
-        try:
-            self.on_profiles_refresh()
-        except Exception:
-            pass
-        prof_row.addWidget(self.profile_combo)
-        prof_row.addWidget(self.btn_profiles_refresh)
-        prof_row.addWidget(self.btn_profiles_apply)
-        layout.addLayout(prof_row)
+        self.profile_combo.currentIndexChanged.connect(self.on_profile_selected)
+        profiles_models_row.addWidget(self.profile_combo)
 
-        # 模型選擇（主視窗快捷切換）
-        model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("模型"))
+        self.btn_profiles_refresh = QPushButton("刷新", self)
+        self.btn_profiles_refresh.setToolTip("重新載入 config.yaml 的設定檔")
+        self.btn_profiles_refresh.clicked.connect(self.on_profiles_refresh)
+        profiles_models_row.addWidget(self.btn_profiles_refresh)
+
+        profiles_models_row.addSpacing(12)
+        profiles_models_row.addWidget(QLabel("模型"))
         self.model_combo_main = QComboBox(self)
         self.model_combo_main.setEditable(True)
         current_model = getattr(self.api_client, 'model', '') or 'gpt-4o-mini'
         self.model_combo_main.addItem(current_model)
         self.model_combo_main.setCurrentText(current_model)
-        self.btn_models_refresh_main = QPushButton("刷新", self)
-        self.btn_models_refresh_main.setToolTip("從目前供應商載入可用模型")
-        self.btn_models_refresh_main.clicked.connect(self.on_refresh_models_main)
         self.model_combo_main.currentTextChanged.connect(self.on_model_changed)
-        model_row.addWidget(self.model_combo_main)
-        model_row.addWidget(self.btn_models_refresh_main)
-        layout.addLayout(model_row)
+        profiles_models_row.addWidget(self.model_combo_main)
+
+        self.btn_models_refresh_main = QPushButton("刷新", self)
+        self.btn_models_refresh_main.setToolTip("從目前設定檔載入可用模型")
+        self.btn_models_refresh_main.clicked.connect(self.on_refresh_models_main)
+        profiles_models_row.addWidget(self.btn_models_refresh_main)
+        profiles_models_row.addStretch(1)
+        layout.addLayout(profiles_models_row)
+
+        try:
+            self.on_profiles_refresh()
+        except Exception:
+            pass
 
         layout.addWidget(QLabel("選擇一個動作，或切換『自訂』來輸入 Prompt："))
 
-        # prompt choices
+        # Prompt 選項
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         btn_row = QHBoxLayout()
@@ -136,7 +144,6 @@ class AssistantDialog(QDialog):
             self.group.addButton(rb)
             btn_row.addWidget(rb)
             self.radio_buttons.append(rb)
-            # 範本提示預覽
             try:
                 tpl = self.prompts.get(name, "{content}")
                 if isinstance(tpl, str):
@@ -148,149 +155,125 @@ class AssistantDialog(QDialog):
                 pass
         layout.addLayout(btn_row)
 
-        # default select first option
         if self.group.buttons():
             self.group.buttons()[0].setChecked(True)
 
-        # custom prompt input
         self.custom_edit = QLineEdit(self)
         self.custom_edit.setPlaceholderText("輸入自訂 Prompt（選擇『自訂』時才會使用）")
         layout.addWidget(self.custom_edit)
 
-        # original text
-        layout.addWidget(QLabel("原始內容（自動檢測 JSON 並已美化顯示）："))
-        self.input_view = QTextEdit(self)
-        self.input_view.setReadOnly(False)  # allow minor edits if needed
-        self.input_view.setPlainText(self.original_text)
-        self.input_view.setMinimumHeight(140)
-        # 設定等寬字體
-        font = self.input_view.font()
+        # 結果視圖
+        layout.addWidget(QLabel("結果："))
+        font = QFont()
         font.setFamily("Consolas")
         font.setStyleHint(QFont.Monospace)
-        self.input_view.setFont(font)
-        layout.addWidget(self.input_view)
-
-        # --- 新增：自動複製結果選項 ---
-        self.auto_copy_chk = QCheckBox("產生後自動複製結果", self)
-        self.auto_copy_chk.setChecked(True)
-        layout.addWidget(self.auto_copy_chk)
-
-        # --- 新增：保持最上層選項 ---
-        self.stay_on_top_chk = QCheckBox("視窗保持在最上層 (離開畫面時)", self)
-        self.stay_on_top_chk.setChecked(True)
-        self.stay_on_top_chk.stateChanged.connect(self._on_stay_on_top_changed)
-        layout.addWidget(self.stay_on_top_chk)
-
-        # --- 新增：狀態列 ---
-        # status row: initialize from api_client if available
-        prov = getattr(self.api_client, 'provider', 'local') or 'local'
-        model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
-        self.status_label = QLabel(f"{prov}/{model} · 用時 0.00s · tokens ~0", self)
-        self.status_label.setStyleSheet("color: #888; font-size: 11px; margin-bottom: 2px;")
-        layout.addWidget(self.status_label)
-
-        # --- 新增：spinner ---
-        self.spinner_row = QHBoxLayout()
-        self.spinner_label = QLabel(self)
-        self.spinner_label.setVisible(False)
-        self.spinner_movie = QMovie()
-        self.spinner_label.setMovie(self.spinner_movie)
-        self.spinner_row.addWidget(self.spinner_label)
-        self.spinner_row.addStretch(1)
-        layout.addLayout(self.spinner_row)
-
-        # 模型選擇（主視窗快捷切換）
-        model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("模型"))
-        self.model_combo_main = QComboBox(self)
-        self.model_combo_main.setEditable(True)
-        current_model = getattr(self.api_client, 'model', '') or 'gpt-4o-mini'
-        self.model_combo_main.addItem(current_model)
-        self.model_combo_main.setCurrentText(current_model)
-        self.btn_models_refresh_main = QPushButton("刷新", self)
-        self.btn_models_refresh_main.setToolTip("從目前供應商載入可用模型")
-        self.btn_models_refresh_main.clicked.connect(self.on_refresh_models_main)
-        self.model_combo_main.currentTextChanged.connect(self.on_model_changed)
-        model_row.addWidget(self.model_combo_main)
-        model_row.addWidget(self.btn_models_refresh_main)
-        layout.addLayout(model_row)
-
-        # actions row (Generate / Pretty JSON / Clear)
-        act_row = QHBoxLayout()
-        self.btn_generate = QPushButton("產生結果", self)
-        self.btn_generate.setDefault(True)
-        self.btn_generate.setStyleSheet("QPushButton { background-color: #0078d4; color: white; font-weight: bold; } QPushButton:pressed { background-color: #005fa3; }")
-        self.btn_pretty = QPushButton("Pretty JSON", self)
-        self.btn_clear = QPushButton("清空輸入", self)
-        act_row.addWidget(self.btn_generate)
-        act_row.addWidget(self.btn_pretty)
-        act_row.addWidget(self.btn_clear)
-        layout.addLayout(act_row)
-
-        # result
-        # quick copy/paste buttons on the right
-        header_actions = QHBoxLayout()
-        header_actions.addStretch(1)
-        self.btn_copy_hdr = QPushButton("複製", self)
-        self.btn_paste_hdr = QPushButton("貼上", self)
-        self.btn_copy_hdr.setFixedHeight(24)
-        self.btn_paste_hdr.setFixedHeight(24)
-        header_actions.addWidget(self.btn_copy_hdr)
-        header_actions.addWidget(self.btn_paste_hdr)
-        layout.addLayout(header_actions)
-        layout.addWidget(QLabel("結果："))
         self.output_view = QTextEdit(self)
         self.output_view.setReadOnly(True)
-        self.output_view.setMinimumHeight(140)
-        # 設定等寬字體
+        self.output_view.setMinimumHeight(220)
         self.output_view.setFont(font)
         layout.addWidget(self.output_view)
 
-        # bottom row
-        bottom = QHBoxLayout()
-        self.btn_copy = QPushButton("複製結果", self)
-        self.btn_paste = QPushButton("直接貼上", self)
-        self.btn_minimize = QPushButton("縮小", self)
-        self.btn_close = QPushButton("關閉", self)
-        bottom.addWidget(self.btn_copy)
-        bottom.addWidget(self.btn_paste)
-        bottom.addWidget(self.btn_minimize)
-        # Settings button for configuring API
-        self.btn_settings = QPushButton("Settings", self)
-        bottom.addWidget(self.btn_settings)
-        bottom.addStretch(1)
-        bottom.addWidget(self.btn_close)
-        layout.addLayout(bottom)
+        # 控制列
+        controls_row = QHBoxLayout()
+        self.btn_generate = QPushButton("產生結果", self)
+        self.btn_generate.setDefault(True)
+        self.btn_generate.setStyleSheet("QPushButton { background-color: #0078d4; color: white; font-weight: bold; } QPushButton:pressed { background-color: #005fa3; }")
+        controls_row.addWidget(self.btn_generate)
 
-        # 快捷鍵提示
+        self.btn_load_clipboard = QPushButton("讀取剪貼簿", self)
+        self.btn_load_clipboard.clicked.connect(self.on_reload_clipboard)
+        controls_row.addWidget(self.btn_load_clipboard)
+
+        controls_row.addStretch(1)
+        self.btn_settings = QPushButton("Settings", self)
+        controls_row.addWidget(self.btn_settings)
+        self.btn_close = QPushButton("縮小", self)
+        controls_row.addWidget(self.btn_close)
+        layout.addLayout(controls_row)
+
+        # 狀態面板
+        self.status_label = QLabel('', self)
+        self.status_label.setStyleSheet("color: #666; font-size: 11px; margin-top: 6px;")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
         try:
-            hints = QLabel("Ctrl+Enter 產生 • Esc 最小化 • Ctrl+L 自訂 • Ctrl+, 設定", self)
-            hints.setStyleSheet("color:#888; font-size:11px; margin-top:2px;")
+            hints = QLabel("Ctrl+Enter 產生 • Esc 最小化 • Ctrl+L 自訂 • Ctrl+Shift+R 讀取剪貼簿 • Ctrl+, 設定", self)
+            hints.setStyleSheet("color:#888; font-size:11px; margin-top:4px;")
             layout.addWidget(hints)
             self.hints_label = hints
         except Exception:
             pass
 
-        # connections
         self.btn_generate.clicked.connect(self.on_generate)
-        self.btn_pretty.clicked.connect(self.on_pretty_json)
-        self.btn_clear.clicked.connect(lambda: self.input_view.clear())
-        self.btn_copy.clicked.connect(self.on_copy)
-        self.btn_paste.clicked.connect(self.on_paste)
-        self.btn_minimize.clicked.connect(self.minimize_to_tray)
         self.btn_settings.clicked.connect(self.open_settings)
         self.btn_close.clicked.connect(self.accept)
-        # header quick actions
-        try:
-            self.btn_copy_hdr.clicked.connect(self.on_copy)
-            self.btn_paste_hdr.clicked.connect(self.on_paste)
-        except Exception:
-            pass
 
-    def _on_stay_on_top_changed(self, state):
-        self.stay_on_top = bool(state)
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, self.stay_on_top)
-        self.show()  # 重新套用 flag 需呼叫 show
+        self.shortcut_reload_clipboard = QShortcut(QKeySequence("Ctrl+Shift+R"), self)
+        self.shortcut_reload_clipboard.activated.connect(self.on_reload_clipboard)
+        self.shortcut_settings = QShortcut(QKeySequence("Ctrl+,"), self)
+        self.shortcut_settings.activated.connect(self.open_settings)
+
+    def update_status(self, detail: str, *, elapsed: float | None = None, tokens: int | None = None) -> None:
+        try:
+            lang = self.lang_combo.currentText()
+        except Exception:
+            lang = 'zh-TW'
+        profile = self.current_profile_name or 'n/a'
+        try:
+            model_text = (self.model_combo_main.currentText() or '').strip()
+        except Exception:
+            model_text = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
+        try:
+            provider = (getattr(self.api_client, 'provider', '') or '').strip() or 'unknown'
+        except Exception:
+            provider = 'unknown'
+        summary = f"Lang: {lang} | Provider: {provider} | Profile: {profile} | Model: {model_text or 'unknown-model'}"
+        detail_line = f"Status: {detail}"
+        metrics = []
+        if elapsed is not None:
+            metrics.append(f"Elapsed {elapsed:.2f}s")
+        if tokens is not None:
+            metrics.append(f"Tokens ~{tokens}")
+        if metrics:
+            detail_line = f"{detail_line} | {' | '.join(metrics)}"
+        if hasattr(self, 'status_label') and self.status_label is not None:
+            self.status_label.setText(f"{summary}\n{detail_line}")
+
+    def on_language_changed(self, text: str) -> None:
+        self.update_status(f"Language switched to {text}")
+
+    def on_profile_selected(self, index: int) -> None:
+        if index < 0 or not hasattr(self, 'profile_combo'):
+            return
+        name = self.profile_combo.itemText(index).strip()
+        if not name or name.startswith('（'):
+            return
+        if name == self.current_profile_name:
+            self.update_status(f"設定檔維持 {name}")
+            return
+        self.on_profiles_apply(name)
+
+
+    def on_reload_clipboard(self, quiet: bool = False) -> None:
+        text = ''
+        if hasattr(self.clipboard_mgr, 'get_text'):
+            try:
+                text = self.clipboard_mgr.get_text() or ''
+            except Exception:
+                text = ''
+        self.latest_input = text
+        trimmed = text.strip()
+        if not trimmed:
+            self.update_status("剪貼簿為空白，請再次嘗試")
+            if not quiet:
+                QMessageBox.information(self, "剪貼簿", "目前剪貼簿沒有可用的文字。")
+            return
+        preview_line = trimmed.splitlines()[0]
+        if len(preview_line) > 60:
+            preview_line = preview_line[:60] + '…'
+        self.update_status(f"已讀取剪貼簿（{len(trimmed)} 字元）｜{preview_line}")
+
     def minimize_to_tray(self):
         self.hide()
         if hasattr(self, 'tray_icon'):
@@ -309,9 +292,6 @@ class AssistantDialog(QDialog):
                 event.ignore()
                 return
         super().changeEvent(event)
-    # self.installEventFilter(self)  # 已於 _build_ui 設定
-    # for rb in self.radio_buttons:  # 已於 _build_ui 設定
-    #     rb.toggled.connect(self._on_prompt_radio_toggled)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyPress:
@@ -341,12 +321,9 @@ class AssistantDialog(QDialog):
                 self.custom_edit.setFocus()
                 self.custom_edit.selectAll()
                 return True
-            # F6 輸入/結果區切換
-            if key == Qt.Key_F6:
-                if self.input_view.hasFocus():
-                    self.output_view.setFocus()
-                else:
-                    self.input_view.setFocus()
+            # Ctrl+Shift+R 手動讀取剪貼簿
+            if key == Qt.Key_R and (modifiers & Qt.ControlModifier) and (modifiers & Qt.ShiftModifier):
+                self.on_reload_clipboard()
                 return True
         # 離開畫面時根據選項設定最上層
         if event.type() == QEvent.Leave:
@@ -356,21 +333,18 @@ class AssistantDialog(QDialog):
         return super().eventFilter(obj, event)
 
     def show_and_raise(self):
-        # 每次顯示視窗時自動刷新剪貼簿內容
-        self.refresh_clipboard_content()
-        # 依照選項設定最上層 flag
+        # 顯示視窗並提醒使用者可透過快捷鍵讀取剪貼簿
+        if not (self.latest_input or '').strip():
+            self.update_status("按 Ctrl+Shift+R 讀取剪貼簿內容")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, self.stay_on_top)
         self.show()
         self.raise_()
         self.activateWindow()
 
     def refresh_clipboard_content(self):
-        """將最新剪貼簿內容貼到原始內容欄位。"""
-        if hasattr(self.clipboard_mgr, 'get_text'):
-            text = self.clipboard_mgr.get_text()
-            self.input_view.setPlainText(text)
-            self.input_view.setFocus()
-            self.input_view.selectAll()
+        """向後相容的剪貼簿讀取動作。"""
+        self.on_reload_clipboard(quiet=True)
+
 
     def quit_app(self):
         self.tray_icon.hide()
@@ -393,7 +367,14 @@ class AssistantDialog(QDialog):
                 "max_retries": int(getattr(self.api_client, 'max_retries', 2)),
             }
         except Exception:
-            initial = {"provider": "dummy", "base_url": "", "api_key": "", "model": "", "timeout": 60, "max_retries": 2}
+            initial = {
+                "provider": "dummy",
+                "base_url": "",
+                "api_key": "",
+                "model": "",
+                "timeout": 60,
+                "max_retries": 2,
+            }
 
         dlg = SettingsDialog(initial=initial, parent=self)
         if dlg.exec() == QDialog.Accepted:
@@ -401,20 +382,34 @@ class AssistantDialog(QDialog):
             try:
                 from .api import OpenAIClient
                 self.api_client = OpenAIClient(cfg)
-                QMessageBox.information(self, "設定", "API 設定已套用。")
+                model = (cfg.get('model') or getattr(self.api_client, 'model', '') or '').strip()
+                if model:
+                    try:
+                        self.model_combo_main.setCurrentText(model)
+                    except Exception:
+                        pass
+                provider = (cfg.get('provider') or getattr(self.api_client, 'provider', '') or 'unknown').strip() or 'unknown'
+                base_url = cfg.get('base_url') or getattr(self.api_client, 'base_url', '') or 'default'
+                try:
+                    self.on_refresh_models_main()
+                except Exception:
+                    pass
+                detail = f"API settings applied: provider={provider}, base={base_url}"
+                self.update_status(detail)
+                QMessageBox.information(self, "Settings", "API settings applied.")
             except Exception as e:
-                QMessageBox.warning(self, "設定", f"套用失敗：{e}")
+                self.update_status(f"API settings failed: {e}")
+                QMessageBox.warning(self, "Settings", f"Failed to apply settings: {e}")
 
     def _on_prompt_radio_toggled(self, checked):
-        # 若選到「自訂」自動聚焦自訂 Prompt
         if checked and self.current_prompt_name() == "自訂":
             self.custom_edit.setFocus()
             self.custom_edit.selectAll()
 
     def current_prompt_name(self) -> Optional[str]:
-        for b in self.group.buttons():
-            if b.isChecked():
-                return b.text()
+        for button in self.group.buttons():
+            if button.isChecked():
+                return button.text()
         return None
 
     def build_prompt(self, name: str, content: str) -> str:
@@ -422,101 +417,63 @@ class AssistantDialog(QDialog):
             text = self.custom_edit.text().strip()
             if not text:
                 return content
-            # If user writes a free-form prompt, we append content after two newlines
             return f"{text}\n\n{content}"
-        # otherwise use template
         template = self.prompts.get(name, "{content}")
         return template.format(content=content)
 
-    # slots
-
     def on_generate(self) -> None:
         import time
+
         name = self.current_prompt_name()
         if not name:
             QMessageBox.warning(self, "提示", "請先選擇一個動作（或自訂）。")
             return
-        content = self.input_view.toPlainText().strip()
+
+        content = (self.latest_input or '').strip()
         if not content:
-            QMessageBox.information(self, "提示", "沒有可處理的內容。")
+            QMessageBox.information(self, "提示", "請先讀取剪貼簿內容後再嘗試。")
+            self.update_status("尚未讀取剪貼簿內容")
             return
 
-        # 語言指示
         lang = self.lang_combo.currentText()
         if lang == "繁體中文":
             lang_prefix = "請用繁體中文回答："
         else:
             lang_prefix = "Please answer in English: "
 
-        prompt = self.build_prompt(name, content)
+        prompt = self.build_prompt(name, self.latest_input or '')
         prompt = f"{lang_prefix}\n{prompt}"
 
-        # --- spinner & 禁用按鈕 ---
         self.btn_generate.setEnabled(False)
-        self.btn_pretty.setEnabled(False)
-        self.btn_clear.setEnabled(False)
-        self.spinner_label.setVisible(True)
-        self.spinner_label.setText('產生中...')
+        self.update_status("產生中，請稍候…")
 
         t0 = time.time()
         try:
-            # call API client
             result = self.api_client.generate(prompt)
             elapsed = time.time() - t0
-            tokens = len(prompt) // 4 + len(result) // 4  # dummy token estimate
+            tokens = len(prompt) // 4 + len(result) // 4
             provider = getattr(self.api_client, 'provider', 'local') or 'local'
             model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
+            self.output_view.setPlainText(result)
+            try:
+                self.clipboard_mgr.set_text(result)
+            except Exception:
+                pass
+            self.last_generation_elapsed = elapsed
+            self.last_token_estimate = tokens
+            self.update_status(f"產生完成（{provider}/{model}）", elapsed=elapsed, tokens=tokens)
         except Exception as e:
-            result = f"[錯誤] 取得回應失敗：{e}"
-            elapsed = 0.0
-            tokens = 0
             provider = getattr(self.api_client, 'provider', 'local') or 'local'
             model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
-
-        self.output_view.setPlainText(result)
-
-        # 狀態列更新
-        self.status_label.setText(f"{provider}/{model} · 用時 {elapsed:.2f}s · tokens ~{tokens}")
-
-        # --- 新增：自動複製 ---
-        if hasattr(self, 'auto_copy_chk') and self.auto_copy_chk.isChecked():
-            self.clipboard_mgr.set_text(result)
-
-        # spinner 停止 & 啟用按鈕
-        self.spinner_label.setVisible(False)
-        self.btn_generate.setEnabled(True)
-        self.btn_pretty.setEnabled(True)
-        self.btn_clear.setEnabled(True)
-
-    def on_pretty_json(self) -> None:
-        txt = self.input_view.toPlainText()
-        pretty = self.clipboard_mgr.pretty_json(txt)
-        if pretty != txt:
-            self.input_view.setPlainText(pretty)
-        else:
-            QMessageBox.information(self, "Pretty JSON", "內容不是有效的 JSON。")
-
-    def on_copy(self) -> None:
-        txt = self.output_view.toPlainText().strip()
-        if not txt:
-            return
-        self.clipboard_mgr.set_text(txt)
-
-    def on_paste(self) -> None:
-        txt = self.output_view.toPlainText().strip()
-        if not txt:
-            return
-        # copy to clipboard then simulate Ctrl+V
-        self.clipboard_mgr.set_text(txt)
-        # hide quickly so target window regains focus
-        self.hide()
-        try:
-            import keyboard
-            keyboard.press_and_release('ctrl+v')
+            error_message = f"[錯誤] 取得回應失敗：{e}"
+            self.output_view.setPlainText(error_message)
+            self.update_status(f"產生失敗（{provider}/{model}）")
+            QMessageBox.warning(self, "產生失敗", f"無法取得回應：{e}")
         finally:
-            self.accept()
+            self.btn_generate.setEnabled(True)
 
-    # 偏好設定：載入/保存
+
+
     def _restore_prefs(self):
         if not isinstance(getattr(self, '_settings', None), QSettings):
             return
@@ -541,6 +498,25 @@ class AssistantDialog(QDialog):
                     self.model_combo_main.setCurrentText(last_model)
                 except Exception:
                     pass
+            last_profile = st.value("last_profile", "", type=str)
+            if last_profile:
+                self.current_profile_name = last_profile
+                definitions = getattr(self, 'profile_definitions', {}) or {}
+                if isinstance(definitions, dict) and last_profile in definitions:
+                    try:
+                        index = self.profile_combo.findText(last_profile)
+                        if index >= 0:
+                            try:
+                                self.profile_combo.blockSignals(True)
+                                self.profile_combo.setCurrentIndex(index)
+                            finally:
+                                try:
+                                    self.profile_combo.blockSignals(False)
+                                except Exception:
+                                    pass
+                        self.on_profiles_apply(last_profile, quiet=True)
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -554,6 +530,7 @@ class AssistantDialog(QDialog):
             sel = self.current_prompt_name() or ""
             st.setValue("last_prompt", sel)
             st.setValue("last_model", self.model_combo_main.currentText().strip())
+            st.setValue("last_profile", self.current_profile_name or "")
             st.sync()
         except Exception:
             pass
@@ -565,7 +542,8 @@ class AssistantDialog(QDialog):
             super().accept()
 
 
-    # --- 模型選擇（主視窗） ---
+        # --- 模型選擇（主視窗） ---
+
     def on_refresh_models_main(self):
         try:
             from .api import OpenAIClient
@@ -576,95 +554,137 @@ class AssistantDialog(QDialog):
                 "model": getattr(self.api_client, 'model', 'gpt-4o-mini'),
                 "timeout": float(getattr(self.api_client, 'timeout', 60)),
                 "max_retries": int(getattr(self.api_client, 'max_retries', 2)),
-                # TLS
                 "ca_cert": getattr(self.api_client, 'ca_cert', None),
                 "client_cert": getattr(self.api_client, 'client_cert', None),
                 "client_key": getattr(self.api_client, 'client_key', None),
                 "insecure_skip_verify": bool(getattr(self.api_client, 'insecure_skip_verify', False)),
             }
             client = OpenAIClient(cfg)
-            models = client.list_models()
-            if models:
-                current = self.model_combo_main.currentText().strip()
+            models = client.list_models() or []
+            current = (self.model_combo_main.currentText() or '').strip()
+            try:
+                self.model_combo_main.blockSignals(True)
                 self.model_combo_main.clear()
-                self.model_combo_main.addItems(models)
-                if current and current in models:
-                    self.model_combo_main.setCurrentText(current)
-            else:
-                QMessageBox.information(self, "模型", "未從供應商取得模型清單，可手動輸入模型名稱。")
+                if models:
+                    self.model_combo_main.addItems(models)
+                    if current and current in models:
+                        self.model_combo_main.setCurrentText(current)
+                    else:
+                        self.model_combo_main.setCurrentIndex(0)
+                    self.update_status(f"取得 {len(models)} 個模型清單")
+                else:
+                    if current:
+                        self.model_combo_main.addItem(current)
+                    self.update_status("供應商未回傳模型清單，可手動輸入")
+            finally:
+                try:
+                    self.model_combo_main.blockSignals(False)
+                except Exception:
+                    pass
         except Exception as e:
             QMessageBox.warning(self, "模型", f"無法載入模型清單：{e}")
+            self.update_status(f"載入模型失敗：{e}")
 
     def on_model_changed(self, text: str):
         if hasattr(self.api_client, 'model'):
             new_model = text.strip()
             if new_model:
                 self.api_client.model = new_model
+                self.update_status(f"模型切換為 {new_model}")
 
-    # --- Provider Profiles ---
-    def on_profiles_refresh(self):
+        # --- Provider Profiles ---
+
+
+
+    def on_profiles_refresh(self) -> None:
+        target = self.current_profile_name
+        loaded = False
         try:
             import yaml
             path = config_path()
+            self.profile_combo.blockSignals(True)
             self.profile_combo.clear()
             if not path.exists():
-                self.profile_combo.addItem("（找不到 config.yaml）")
+                self.profile_combo.addItem('(config.yaml not found)')
                 self.profile_combo.setEnabled(False)
-                self.btn_profiles_apply.setEnabled(False)
+                self.profile_definitions = {}
+                self.current_profile_name = None
+                self.update_status('No config.yaml found')
                 return
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, 'r', encoding='utf-8') as f:
                 data = yaml.safe_load(f) or {}
-            profiles = data.get("profiles") or {}
-            if isinstance(profiles, dict) and profiles:
-                names = sorted(profiles.keys())
-                self.profile_combo.addItems(names)
-                self.profile_combo.setEnabled(True)
-                self.btn_profiles_apply.setEnabled(True)
-            else:
-                self.profile_combo.addItem("（沒有可用的 Profiles）")
+            profiles = data.get('profiles') or {}
+            if not isinstance(profiles, dict) or not profiles:
+                self.profile_combo.addItem('(no profiles available)')
                 self.profile_combo.setEnabled(False)
-                self.btn_profiles_apply.setEnabled(False)
+                self.profile_definitions = {}
+                self.current_profile_name = None
+                self.update_status('No saved profiles')
+                return
+            self.profile_definitions = profiles
+            names = sorted(profiles.keys())
+            target = target if target in names else names[0]
+            self.profile_combo.addItems(names)
+            self.profile_combo.setEnabled(True)
+            self.profile_combo.setCurrentIndex(names.index(target))
+            loaded = True
         except Exception as e:
-            QMessageBox.warning(self, "設定檔", f"讀取設定檔失敗：{e}")
+            QMessageBox.warning(self, 'Profiles', f'Failed to load profiles: {e}')
+            return
+        finally:
+            try:
+                self.profile_combo.blockSignals(False)
+            except Exception:
+                pass
+        if loaded:
+            self.on_profiles_apply(target, quiet=True)
+            self.update_status('Profiles refreshed')
 
-    def on_profiles_apply(self):
-        name = self.profile_combo.currentText().strip()
-        if not name:
-            QMessageBox.information(self, "設定檔", "請先選擇一個設定檔（Profiles）。")
+    def on_profiles_apply(self, name: Optional[str] = None, *, quiet: bool = False) -> None:
+        if name is None:
+            name = (self.profile_combo.currentText() or '').strip()
+        if not name or name.startswith('（'):
             return
         try:
             import yaml
             from .api import OpenAIClient
-            path = config_path()
-            if not path.exists():
-                QMessageBox.warning(self, "設定檔", "找不到 config.yaml。")
-                return
-            with open(path, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
-            profiles = data.get("profiles") or {}
-            cfg = profiles.get(name)
+            cfg = None
+            if hasattr(self, 'profile_definitions') and self.profile_definitions:
+                cfg = self.profile_definitions.get(name)
+            if cfg is None:
+                path = config_path()
+                if not path.exists():
+                    QMessageBox.warning(self, "Profiles", "config.yaml not found.")
+                    return
+                with open(path, 'r', encoding='utf-8') as f:
+                    data = yaml.safe_load(f) or {}
+                profiles = data.get('profiles') or {}
+                cfg = profiles.get(name)
             if not isinstance(cfg, dict):
-                QMessageBox.warning(self, "設定檔", f"設定檔 '{name}' 無效或不存在。")
+                QMessageBox.warning(self, "Profiles", f"Profile '{name}' is invalid or missing.")
                 return
             self.api_client = OpenAIClient(cfg)
-            # 更新模型下拉與狀態列
+            self.current_profile_name = name
+            model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
             try:
-                model = getattr(self.api_client, 'model', 'unknown-model')
+                self.model_combo_main.blockSignals(True)
+                self.model_combo_main.clear()
+                self.model_combo_main.addItem(model)
                 self.model_combo_main.setCurrentText(model)
-            except Exception:
-                pass
-            try:
-                prov = getattr(self.api_client, 'provider', 'local') or 'local'
-                model = getattr(self.api_client, 'model', 'unknown-model') or 'unknown-model'
-                self.status_label.setText(f"{prov}/{model} · 就緒")
-            except Exception:
-                pass
-            QMessageBox.information(self, "設定檔", f"已套用設定檔：{name}")
+            finally:
+                try:
+                    self.model_combo_main.blockSignals(False)
+                except Exception:
+                    pass
+            self.update_status(f"Profile applied: {name}")
+            self.on_refresh_models_main()
+            if not quiet:
+                self.model_combo_main.setFocus()
         except Exception as e:
-            QMessageBox.warning(self, "設定檔", f"套用失敗：{e}")
-
+            QMessageBox.warning(self, "Profiles", f"Failed to apply profile: {e}")
 
 class SettingsDialog(QDialog):
+
     """Dialog to configure API provider and test connection before applying."""
     def __init__(self, initial: dict, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -959,7 +979,6 @@ class SettingsDialog(QDialog):
         try:
             from .api import OpenAIClient
             cfg = self._collect_config()
-            # Keep validation quick
             cfg["timeout"] = min(float(cfg.get("timeout", 60)), 8.0)
             client = OpenAIClient(cfg)
             ok, msg = client.test_connection()
@@ -972,18 +991,6 @@ class SettingsDialog(QDialog):
         except Exception as e:
             self.live_status.setStyleSheet("color:#c62828; font-size:11px;")
             self.live_status.setText(f"✗ 驗證錯誤：{e}")
-        # 模型選擇（主視窗快捷切換）
-        model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("模型"))
-        self.model_combo_main = QComboBox(self)
-        self.model_combo_main.setEditable(True)
-        current_model = getattr(self.api_client, 'model', '') or 'gpt-4o-mini'
-        self.model_combo_main.addItem(current_model)
-        self.model_combo_main.setCurrentText(current_model)
-        self.btn_models_refresh_main = QPushButton("刷新", self)
-        self.btn_models_refresh_main.setToolTip("從目前供應商載入可用模型")
-        self.btn_models_refresh_main.clicked.connect(self.on_refresh_models_main)
-        self.model_combo_main.currentTextChanged.connect(self.on_model_changed)
-        model_row.addWidget(self.model_combo_main)
-        model_row.addWidget(self.btn_models_refresh_main)
-        layout.addLayout(model_row)
+
+# Backward compatibility alias for legacy typo
+SettingDialog = SettingsDialog
